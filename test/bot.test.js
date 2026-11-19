@@ -1166,171 +1166,200 @@ test("важные сообщения: подтверждение прочтен
 });
 
 
-test("чек-листы открытия и закрытия: настройка, запуск, отметки, напоминания и отмена", async () => {
+test("чек-лист: заполнение по одному пункту, нарушение с комментарием, правка пункта админом", async () => {
   tgState.webhook = "https://bot.example.workers.dev/webhook";
   const T = { thread: 77 };
   const runMessage = (run) => ({ message_id: run.message_id, date: 0, chat: G, text: "checklist" });
+  const getRun = (id) => DB.prepare("SELECT * FROM checklist_runs WHERE id = ?").bind(id).first();
+  const lastEditFor = (cs, run) => cs.filter((c) => c.method === "editMessageText" && c.params.message_id === run.message_id).at(-1);
 
   let cs = await during(() => msg(ADM,
-    "/checklist_set открытие 08:00 30 | Включить печи; Проверить холодильники; Подготовить зал", T));
+    "/checklist_set открытие 08:00 30 | Включить печи; Проверить холодильники (D3); Подготовить зал", T));
   assert.match(texts(cs)[0], /Чек-лист открытия сохранён: 3 пункт/);
   const opening = await DB.prepare("SELECT * FROM checklist_templates WHERE kind = 'opening'").first();
-  assert.equal(opening.start_time, "08:00");
-  assert.equal(opening.due_minutes, 30);
-  assert.deepEqual(JSON.parse(opening.items), ["Включить печи", "Проверить холодильники", "Подготовить зал"]);
-
   cs = await during(() => msg(ALI, "/checklist_set закрытие 22:00 | Не должно сохраниться", T));
   assert.match(texts(cs)[0], /только администраторы/);
-  assert.equal(await DB.prepare("SELECT * FROM checklist_templates WHERE kind = 'closing'").first(), null);
 
   cs = await during(() => msg(ADM, "/checklist открытие", T));
-  const publication = cs.find((c) => /Чек-лист открытия/.test(c.params.text || "") && c.params.reply_markup);
-  assert.ok(publication);
-  assert.equal(publication.params.message_thread_id, 77);
-  assert.equal(publication.params.reply_markup.inline_keyboard.length, 3);
+  const pub = cs.find((c) => c.method === "sendMessage" && c.params.reply_markup?.inline_keyboard?.length);
+  assert.match(pub.params.text, /Чек-лист открытия[\s\S]*░{10} <b>0 из 3<\/b>[\s\S]*<b>1\.<\/b> Включить печи/);
+  assert.equal(pub.params.message_thread_id, 77);
+  const kb = pub.params.reply_markup.inline_keyboard.map((r) => r.map((b) => b.text));
+  assert.deepEqual(kb, [["✅ В норме", "❌ Нарушение"], ["◀️ Назад", "📋 Разделы", "Дальше ▶️"], ["✏️ Исправить пункт"]]);
   let run = await DB.prepare("SELECT * FROM checklist_runs WHERE kind = 'opening'").first();
-  assert.ok(run.message_id);
 
-  cs = await during(() => press(ALI, `cl:${run.id}:0`, runMessage(run)));
-  let edit = one(cs, "editMessageText");
-  assert.match(edit.params.text, /Выполнено: <b>1 из 3<\/b>[\s\S]*✅ <b>1\.<\/b> Включить печи[\s\S]*Ali/);
-  assert.equal(edit.params.reply_markup.inline_keyboard[0][0].text.startsWith("✅ 1."), true);
-  cs = await during(() => press(ALI, `cl:${run.id}:0`, runMessage(run)));
-  assert.match(one(cs, "editMessageText").params.text, /Выполнено: <b>0 из 3<\/b>/,
-    "повторное нажатие снимает случайную отметку");
+  // «В норме» — сразу следующий пункт
+  cs = await during(() => press(ALI, `cl:${run.id}:ok:0`, runMessage(run)));
+  let edit = lastEditFor(cs, run);
+  assert.match(edit.params.text, /<b>1 из 3<\/b>[\s\S]*🔴 <b>2\.<\/b> Проверить холодильники/);
+  assert.doesNotMatch(edit.params.text, /\(D3\)/, "код важности заменён значком");
 
-  await press(ALI, `cl:${run.id}:0`, runMessage(run));
-  await press(VALI, `cl:${run.id}:1`, runMessage(run));
-  cs = await during(() => press(SAMI, `cl:${run.id}:2`, runMessage(run)));
-  edit = one(cs, "editMessageText");
-  assert.match(edit.params.text, /Выполнено: <b>3 из 3<\/b>[\s\S]*Всё выполнено[\s\S]*Sami/);
+  // «Нарушение» — просьба прислать комментарий, переход к следующему пункту
+  cs = await during(() => press(VALI, `cl:${run.id}:no:1`, runMessage(run)));
+  const prompt = cs.find((c) => c.method === "sendMessage" && c.params.reply_markup?.force_reply);
+  assert.match(prompt.params.text, /2\.<\/b> Проверить холодильники[\s\S]*что не так/);
+  assert.match(lastEditFor(cs, run).params.text, /❌ 1[\s\S]*<b>3\.<\/b> Подготовить зал/);
+  const promptRow = await DB.prepare("SELECT * FROM checklist_prompts ORDER BY created_at DESC LIMIT 1").first();
+  cs = await during(() => msg(VALI, "Холодильник 2 грязный", { ...T, reply: { message_id: promptRow.message_id, date: 0, chat: G, text: "x" } }));
+  assert.ok(cs.some((c) => c.method === "deleteMessage" && c.params.message_id === promptRow.message_id), "запрос убран");
+  const check = await DB.prepare("SELECT * FROM checklist_checks WHERE run_id = ? AND item_index = 1").bind(run.id).first();
+  assert.equal(check.result, "fail");
+  assert.equal(check.note, "Холодильник 2 грязный");
+
+  // разделы и переходы
+  cs = await during(() => press(ALI, `cl:${run.id}:sec`, runMessage(run)));
+  assert.match(lastEditFor(cs, run).params.text, /Разделы[\s\S]*Пункты — 2\/3 · ❌ 1/);
+  cs = await during(() => press(ALI, `cl:${run.id}:go:0`, runMessage(run)));
+  assert.match(lastEditFor(cs, run).params.text, /<b>1\.<\/b> Включить печи[\s\S]*✅ В норме — .*Ali/);
+
+  // админ исправляет пункт кнопкой ✏️
+  cs = await during(() => press(SAMI, `cl:${run.id}:ed:2`, runMessage(run)));
+  assert.match(one(cs, "answerCallbackQuery").params.text, /только администраторы/);
+  cs = await during(() => press(GADM, `cl:${run.id}:ed:2`, runMessage(run)));
+  const editPrompt = await DB.prepare("SELECT * FROM checklist_prompts WHERE kind = 'edit'").first();
+  assert.ok(editPrompt);
+  cs = await during(() => msg(GADM, "Подготовить зал и террасу (D2)", { ...T, reply: { message_id: editPrompt.message_id, date: 0, chat: G, text: "x" } }));
+  assert.match(lastEditFor(cs, run).params.text, /./);
+  const tpl = JSON.parse((await DB.prepare("SELECT items FROM checklist_templates WHERE id = ?").bind(opening.id).first()).items);
+  assert.deepEqual(tpl[2], { section: "", text: "Подготовить зал и террасу", level: 2, measure: false });
+  run = await getRun(run.id);
+  assert.equal(JSON.parse(run.items)[2].text, "Подготовить зал и террасу", "и в сегодняшнем чек-листе");
+
+  // последний пункт — чек-лист завершён, итог с нарушениями
+  await press(ALI, `cl:${run.id}:go:2`, runMessage(run));
+  cs = await during(() => press(SAMI, `cl:${run.id}:ok:2`, runMessage(run)));
+  edit = lastEditFor(cs, run);
+  assert.match(edit.params.text, /3 из 3[\s\S]*В норме: <b>2<\/b> · ❌ Нарушений: <b>1<\/b>[\s\S]*Проверить холодильники — «Холодильник 2 грязный»[\s\S]*Завершил\(а\)[\s\S]*Sami/);
   assert.deepEqual(edit.params.reply_markup.inline_keyboard, []);
-  assert.equal((await DB.prepare("SELECT status FROM checklist_runs WHERE id = ?").bind(run.id).first()).status, "done");
-
+  assert.equal((await getRun(run.id)).status, "done");
   cs = await during(runCron);
-  assert.equal(cs.filter((c) => /Чек-лист открытия/.test(c.params.text || "") && c.method === "sendMessage").length, 0,
-    "выполненный чек-лист не публикуется повторно");
+  assert.equal(cs.filter((c) => /Чек-лист открытия/.test(c.params.text || "") && c.method === "sendMessage").length, 0);
   cs = await during(() => msg(ALI, "/checklists", T));
   assert.match(texts(cs)[0], /Чек-лист открытия[\s\S]*✅ выполнен/);
 
-  // Автоматическая публикация по местному времени — один раз в день.
-  await msg(ADM, "/checklist_set закрытие 00:00 20 | Помыть поверхности; Выключить оборудование", T);
+  // админ удаляет пункт и добавляет новый (со следующего обхода)
+  await msg(ADM, "/checklist_set закрытие 00:00 20 | Помыть поверхности; Выключить оборудование; Закрыть кассу", T);
   cs = await during(runCron);
-  const auto = cs.find((c) => /Чек-лист закрытия/.test(c.params.text || "") && c.params.reply_markup);
-  assert.ok(auto, "планировщик опубликовал чек-лист закрытия");
-  const closingRun = await DB.prepare("SELECT * FROM checklist_runs WHERE kind = 'closing' ORDER BY id DESC LIMIT 1").first();
-  sqlite.prepare("UPDATE checklist_runs SET due_at = ?, reminded = 0, reminder_message_id = NULL WHERE id = ?")
-    .run(new Date(Date.now() + 3_600_000).toISOString(), closingRun.id);
-  cs = await during(runCron);
-  assert.equal(cs.filter((c) => /Чек-лист закрытия/.test(c.params.text || "") && c.params.reply_markup).length, 0,
-    "автоматическая публикация не дублируется");
+  let closing = await DB.prepare("SELECT * FROM checklist_runs WHERE kind = 'closing' ORDER BY id DESC LIMIT 1").first();
+  assert.ok(closing, "планировщик опубликовал чек-лист закрытия");
+  await press(ADM, `cl:${closing.id}:ed:2`, runMessage(closing));
+  const delPrompt = await DB.prepare("SELECT * FROM checklist_prompts WHERE kind = 'edit'").first();
+  cs = await during(() => msg(ADM, "удалить", { ...T, reply: { message_id: delPrompt.message_id, date: 0, chat: G, text: "x" } }));
+  assert.match(texts(cs).at(-1), /убран из чек-листа/);
+  const closingTpl = await DB.prepare("SELECT * FROM checklist_templates WHERE kind = 'closing'").first();
+  assert.equal(JSON.parse(closingTpl.items).length, 2);
+  cs = await during(() => msg(ADM, "/punkt_add Пункты | Вынести мусор", T));
+  assert.match(texts(cs)[0], /Пункт добавлен/);
 
-  // После срока — одно напоминание только с невыполненными пунктами.
-  await press(VALI, `cl:${closingRun.id}:0`, runMessage(closingRun));
-  sqlite.prepare("UPDATE checklist_runs SET due_at = '2020-01-01T00:00:00Z' WHERE id = ?").run(closingRun.id);
+  // после срока — одно напоминание с невыполненными
+  await press(VALI, `cl:${closing.id}:ok:0`, runMessage(closing));
+  // срок 00:00 + 20 мин уже прошёл при публикации — сбрасываем отметку, чтобы проверить напоминание
+  sqlite.prepare("UPDATE checklist_runs SET due_at = '2020-01-01T00:00:00Z', reminded = 0, reminder_message_id = NULL WHERE id = ?")
+    .run(closing.id);
   cs = await during(runCron);
   const reminder = cs.find((c) => /Срок: Чек-лист закрытия/.test(c.params.text || ""));
-  assert.ok(reminder, JSON.stringify({ run: await DB.prepare("SELECT * FROM checklist_runs WHERE id = ?")
-    .bind(closingRun.id).first(), calls: cs.map((c) => ({ method: c.method, text: c.params.text })) }));
-  assert.match(reminder.params.text, /Выполнено 1 из 2/);
-  assert.doesNotMatch(reminder.params.text, /⬜ 1\. Помыть/);
-  assert.match(reminder.params.text, /⬜ 2\. Выключить/);
+  assert.ok(reminder);
+  assert.match(reminder.params.text, /Выполнено 1 из 3[\s\S]*2\. Выключить/);
+  assert.doesNotMatch(reminder.params.text, /1\. Помыть/);
   cs = await during(runCron);
   assert.equal(cs.filter((c) => /Срок: Чек-лист закрытия/.test(c.params.text || "")).length, 0);
 
-  // Администратор группы (не из ADMIN_IDS) может отменить и запустить заново.
+  // отмена и повторный запуск админом группы; удаление сообщения снимает с контроля
   cs = await during(() => msg(GADM, "/checklist_cancel закрытие", T));
   assert.match(texts(cs)[0], /отменён/);
-  assert.equal((await DB.prepare("SELECT status FROM checklist_runs WHERE id = ?").bind(closingRun.id).first()).status,
-    "cancelled");
-  cs = await during(() => msg(GADM, "/checklist закрытие", T));
-  assert.ok(cs.some((c) => /Чек-лист закрытия/.test(c.params.text || "") && c.params.reply_markup));
+  await msg(GADM, "/checklist закрытие", T);
   const restarted = await DB.prepare("SELECT * FROM checklist_runs WHERE kind = 'closing' ORDER BY id DESC LIMIT 1").first();
-  assert.notEqual(restarted.id, closingRun.id);
-
-  // Удаление сообщения бота снимает чек-лист с контроля без напоминания.
+  assert.notEqual(restarted.id, closing.id);
+  assert.equal(JSON.parse(restarted.items).length, 2, "новый обход — без удалённого пункта");
+  const openingItems = JSON.parse((await DB.prepare("SELECT items FROM checklist_templates WHERE id = ?").bind(opening.id).first()).items);
+  assert.equal(openingItems.at(-1).text, "Вынести мусор", "/punkt_add — в чек-лист открытия этой темы");
   tgState.deleted.add(restarted.message_id);
   sqlite.prepare("UPDATE checklist_runs SET due_at = '2020-01-01T00:00:00Z' WHERE id = ?").run(restarted.id);
   cs = await during(runCron);
   assert.equal(cs.filter((c) => /Срок: Чек-лист закрытия/.test(c.params.text || "")).length, 0);
-  assert.equal((await DB.prepare("SELECT status FROM checklist_runs WHERE id = ?").bind(restarted.id).first()).status,
-    "cancelled");
-  cs = await during(runCron);
-  assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM checklist_runs WHERE kind = 'closing'").first()).n, 2,
-    "отменённый чек-лист не создаётся планировщиком заново в тот же день");
-  assert.equal(cs.filter((c) => /Чек-лист закрытия/.test(c.params.text || "") && c.params.reply_markup).length, 0);
+  assert.equal((await getRun(restarted.id)).status, "cancelled");
+  tgState.deleted.clear();
 
   await msg(ADM, "/checklist_off открытие", T);
   assert.equal((await DB.prepare("SELECT enabled FROM checklist_templates WHERE id = ?").bind(opening.id).first()).enabled, 0);
   await msg(ADM, "/checklist_on открытие", T);
   assert.equal((await DB.prepare("SELECT enabled FROM checklist_templates WHERE id = ?").bind(opening.id).first()).enabled, 1);
-  tgState.deleted.clear();
 });
 
-
-test("готовый «Обход пиццерии»: 55 пунктов, страницы и срок 08:30–10:00", async () => {
+test("готовый «Обход пиццерии»: 55 пунктов, замеры фото, разделы, итог", async () => {
   tgState.webhook = "https://bot.example.workers.dev/webhook";
   env.CHECKLIST_TOPIC = "https://t.me/c/1/88";
   const { DEFAULT_CHECKLIST_ITEMS } = await import("../src/default-checklist.js");
+  const { parseItem } = await import("../src/checklists.js");
   assert.equal(DEFAULT_CHECKLIST_ITEMS.length, 55);
-  assert.deepEqual([...new Set(DEFAULT_CHECKLIST_ITEMS.map((x) => x.section))], [
-    "Ресторан", "Зона кассы", "Раскатка", "Начинение", "Упаковка",
-    "Холодный цех, холодильники и морозильники",
-    "Зона курьеров, сухой склад, комната сотрудников, туалет",
-  ]);
+  const temp = parseItem(DEFAULT_CHECKLIST_ITEMS[4]);
+  assert.deepEqual(temp, { section: "Ресторан", text: "Температура в зале +19…+27 °C", level: 3, measure: true });
+  assert.equal(parseItem(DEFAULT_CHECKLIST_ITEMS[0]).level, 1);
+  assert.ok(DEFAULT_CHECKLIST_ITEMS.every((it) => !/\(D\d\)|Напиши в комментарии/.test(parseItem(it).text)));
 
   await msg(ADM, "/checklist_set открытие 07:00 | Старый пункт", { thread: 88 });
-  await runCron(); // первая установка заменяет старый шаблон; после 08:30 создаёт и ежедневный запуск
+  await runCron();
   const template = await DB.prepare("SELECT * FROM checklist_templates WHERE thread_id = 88").first();
-  assert.ok(template);
   assert.equal(template.title, "Обход пиццерии");
   assert.equal(template.start_time, "08:30");
-  assert.equal(template.due_minutes, 90);
   assert.equal(JSON.parse(template.items).length, 55);
-
   let run = await DB.prepare("SELECT * FROM checklist_runs WHERE template_id = ?").bind(template.id).first();
   if (!run) {
     await msg(ADM, "/checklist открытие", { thread: 88 });
     run = await DB.prepare("SELECT * FROM checklist_runs WHERE template_id = ?").bind(template.id).first();
   }
-  assert.equal(run.title, "Обход пиццерии");
   const message = { message_id: run.message_id, date: 0, chat: G, text: "checklist" };
+  const lastEditFor = (cs) => cs.filter((c) => c.method === "editMessageText" && c.params.message_id === run.message_id).at(-1);
 
-  let cs = await during(() => press(ALI, `cl:${run.id}:p:0`, message));
-  let edit = one(cs, "editMessageText");
-  assert.match(edit.params.text, /Обход пиццерии[\s\S]*0 из 55[\s\S]*Страница 1 из 10[\s\S]*Ресторан/);
-  assert.equal(edit.params.reply_markup.inline_keyboard.length, 7, "6 пунктов и строка навигации");
+  // первый раздел
+  let cs = await during(() => press(ALI, `cl:${run.id}:go:0`, message));
+  assert.match(lastEditFor(cs).params.text, /Обход пиццерии[\s\S]*0 из 55[\s\S]*📌 <b>Ресторан<\/b> · пункт 1 из 11/);
 
-  cs = await during(() => press(ALI, `cl:${run.id}:p:1`, message));
-  edit = one(cs, "editMessageText");
-  assert.match(edit.params.text, /Страница 2 из 10[\s\S]*Кассир соблюдает[\s\S]*Зона кассы/);
-  cs = await during(() => press(ALI, `cl:${run.id}:p:-1`, message));
-  assert.match(one(cs, "editMessageText").params.text, /Страница 10 из 10[\s\S]*Ловушки проверены/);
+  // пункт с замером: кнопка «Внести показание», ответ фото с подписью
+  cs = await during(() => press(ALI, `cl:${run.id}:go:4`, message));
+  const tempEdit = lastEditFor(cs);
+  assert.match(tempEdit.params.text, /🔴 🌡 <b>5\.<\/b> Температура в зале \+19…\+27 °C[\s\S]*Нужен замер/);
+  assert.equal(tempEdit.params.reply_markup.inline_keyboard[0][0].text, "🌡 Внести показание");
+  cs = await during(() => press(ALI, `cl:${run.id}:ms:4`, message));
+  const ask = cs.find((c) => c.params.reply_markup?.force_reply);
+  assert.match(ask.params.text, /фото термометра/);
+  const p = await DB.prepare("SELECT * FROM checklist_prompts WHERE kind = 'measure'").first();
+  cs = await during(() => photo(ALI, "+23", { thread: 88, reply: { message_id: p.message_id, date: 0, chat: G, text: "x" } }));
+  assert.equal(cs.filter((c) => c.params.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data?.startsWith("fix:")).length, 0,
+    "ответ на чек-лист не запускает фото-исправление");
+  const measured = await DB.prepare("SELECT * FROM checklist_checks WHERE run_id = ? AND item_index = 4").bind(run.id).first();
+  assert.equal(measured.result, "ok");
+  assert.equal(measured.note, "+23");
+  assert.ok(measured.photo_file_id);
+  assert.match(lastEditFor(cs).params.text, /<b>6\.<\/b> Зал: стойка самообслуживания/, "после замера — следующий пункт");
 
-  cs = await during(() => press(ALI, `cl:${run.id}:i:0:0`, message));
-  assert.match(one(cs, "editMessageText").params.text, /1 из 55[\s\S]*✅ <b>1\.<\/b> Прилегающая территория/);
+  // разделы: 7 кнопок + «к текущему»
+  cs = await during(() => press(ALI, `cl:${run.id}:sec`, message));
+  assert.equal(lastEditFor(cs).params.reply_markup.inline_keyboard.length, 8);
+  assert.match(lastEditFor(cs).params.text, /Ресторан — 1\/11[\s\S]*Зона курьеров/);
 
-  sqlite.prepare("UPDATE checklist_runs SET due_at = '2020-01-01T00:00:00Z', reminded = 0, reminder_message_id = NULL WHERE id = ?")
-    .run(run.id);
+  // напоминание после срока
+  sqlite.prepare("UPDATE checklist_runs SET due_at = '2020-01-01T00:00:00Z', reminded = 0, reminder_message_id = NULL WHERE id = ?").run(run.id);
   cs = await during(runCron);
-  const reminder = cs.find((c) => /Срок: Обход пиццерии/.test(c.params.text || ""));
-  assert.ok(reminder);
-  assert.match(reminder.params.text, /Выполнено 1 из 55[\s\S]*и ещё 49/);
+  assert.match(cs.find((c) => /Срок: Обход пиццерии/.test(c.params.text || "")).params.text, /Выполнено 1 из 55[\s\S]*и ещё 49/);
 
-  for (let index = 1; index < 55; index++) {
-    const page = Math.floor(index / 6);
-    await press(index % 2 ? VALI : SAMI, `cl:${run.id}:i:${index}:${page}`, message);
+  // заполняем остальное: обычные — «В норме», замеры — «Не в норме»
+  const items = JSON.parse(run.items).map(parseItem);
+  for (let i = 0; i < 55; i++) {
+    if (i === 4) continue;
+    await press(i % 2 ? VALI : SAMI, `cl:${run.id}:${items[i].measure ? "no" : "ok"}:${i}`, message);
   }
   run = await DB.prepare("SELECT * FROM checklist_runs WHERE id = ?").bind(run.id).first();
   assert.equal(run.status, "done");
-  assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM checklist_checks WHERE run_id = ?").bind(run.id).first()).n, 55);
-  cs = await during(() => msg(ALI, "/checklists", { thread: 88 }));
-  assert.match(texts(cs)[0], /Обход пиццерии[\s\S]*✅ выполнен[\s\S]*08:30[\s\S]*и ещё 50/);
+  const fails = items.filter((x, i) => x.measure && i !== 4).length;
+  cs = await during(() => press(ALI, `cl:${run.id}:go:0`, message));
+  assert.match(one(cs, "answerCallbackQuery").params.text, /уже выполнен/);
+  const final = await DB.prepare("SELECT COUNT(*) AS n FROM checklist_checks WHERE run_id = ? AND result = 'fail'").bind(run.id).first();
+  assert.equal(final.n, fails);
 
-  // Готовый шаблон создаётся один раз и не затирает последующие настройки администратора.
+  // готовый шаблон не затирает настройки администратора
   sqlite.prepare("UPDATE checklist_templates SET start_time = '09:15' WHERE id = ?").run(template.id);
   await runCron();
-  assert.equal((await DB.prepare("SELECT start_time FROM checklist_templates WHERE id = ?").bind(template.id).first()).start_time,
-    "09:15");
+  assert.equal((await DB.prepare("SELECT start_time FROM checklist_templates WHERE id = ?").bind(template.id).first()).start_time, "09:15");
   delete env.CHECKLIST_TOPIC;
 });

@@ -1,5 +1,5 @@
-// Чек-листы: шаблоны для темы, ежедневная публикация, постраничный просмотр,
-// отметки пунктов кнопками и одно напоминание после дедлайна.
+// Чек-листы: шаблоны для темы, ежедневная публикация, заполнение по одному пункту
+// («В норме» / «Нарушение», замеры фото или числом), правка пунктов админом и напоминание после срока.
 import { ensureDefaultChecklist } from "./default-checklist.js";
 import { isChatAdmin } from "./photofix.js";
 import { esc, fmtDt, fullName, localParts, mention, nowIso, parseDeadline, splitArgs, threadOf } from "./utils.js";
@@ -8,7 +8,6 @@ const BATCH = 10;
 const MAX_ITEMS = 60;
 const MAX_ITEM_LENGTH = 350;
 const MAX_TOTAL_ITEMS_LENGTH = 10_000;
-const PAGE_SIZE = 6;
 const MIN_DUE_MINUTES = 5;
 const MAX_DUE_MINUTES = 240;
 
@@ -30,15 +29,6 @@ const shortName = (name) => String(name || "Участник").length > 24 ?
   `${String(name).slice(0, 23)}…` : String(name || "Участник");
 const isoNow = () => nowIso();
 const titleOf = (row) => row.title || `Чек-лист ${KINDS[row.kind]?.title || "смены"}`;
-const pageCount = (run) => Math.max(1, Math.ceil(itemsOf(run).length / PAGE_SIZE));
-const safePage = (run, page) => {
-  const count = pageCount(run);
-  const n = Number.isInteger(page) ? page : 0;
-  return ((n % count) + count) % count;
-};
-const pageEntries = (run, page) => itemsOf(run)
-  .map((item, index) => ({ item, index }))
-  .slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
 function localAt(date, time, timezone) {
   const [y, m, d] = date.split("-");
@@ -66,24 +56,172 @@ function parseItems(raw) {
 
 const btn = (text, data, style) => ({ text, callback_data: data, ...(style ? { style } : {}) });
 
-function keyboard(run, checks, rawPage = 0) {
-  if (run.status !== "open") return { inline_keyboard: [] };
-  const page = safePage(run, rawPage);
-  const checked = checksMap(checks);
-  const rows = pageEntries(run, page).map(({ item, index }) => {
-    const done = checked.has(index);
-    const text = itemText(item);
-    const short = text.length > 44 ? `${text.slice(0, 43)}…` : text;
-    return [btn(`${done ? "✅" : "☐"} ${index + 1}. ${short}`, `cl:${run.id}:i:${index}:${page}`, done ? "success" : null)];
-  });
-  if (pageCount(run) > 1) {
-    rows.push([
-      btn("◀️", `cl:${run.id}:p:${page - 1}`),
-      btn(`${page + 1} / ${pageCount(run)}`, `cl:${run.id}:p:${page}`),
-      btn("▶️", `cl:${run.id}:p:${page + 1}`),
-    ]);
+// ---------- пункт: текст, важность, нужен ли замер ----------
+
+// «… (D3)» — важность; «Напиши в комментарии показания и сфотографируй» — нужен замер (бот попросит сам)
+export function parseItem(item) {
+  let text = itemText(item).trim();
+  let level = typeof item === "object" && item ? Number(item.level) || 0 : 0;
+  const code = text.match(/\s*\(D([123])\)\s*$/i);
+  if (code) {
+    level = level || Number(code[1]);
+    text = text.slice(0, code.index).trim();
   }
-  return { inline_keyboard: rows };
+  let measure = typeof item === "object" && item ? Boolean(item.measure) : false;
+  if (/напиши в комментарии показани|сфотографируй|приложи фото/i.test(text)) measure = true;
+  text = text
+    .replace(/\.?\s*Приложи фото[^.]*\.?/gi, ".")
+    .replace(/\.?\s*Напиши в комментарии показания и сфотографируй\.?/gi, "")
+    .replace(/\.\s*\./g, ".")
+    .replace(/\s*\.\s*$/, "")
+    .trim();
+  return { section: itemSection(item), text, level, measure };
+}
+
+const LEVEL_ICON = { 3: "🔴 ", 2: "🟠 " };
+const labelOf = (p) => `${LEVEL_ICON[p.level] || ""}${p.measure ? "🌡 " : ""}`;
+const shortOf = (text, n = 70) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+
+// Ответ по пункту: ok — в норме, fail — нарушение (старые отметки без результата считаются «в норме»)
+const resultOf = (check) => check ? (check.result || "ok") : null;
+const timeOf = (iso, tz) => (iso ? localParts(new Date(iso), tz).time : "");
+const dayOf = (run) => run.local_date.split("-").reverse().slice(0, 2).join(".");
+
+function progressBar(done, total) {
+  const filled = total ? Math.round((10 * done) / total) : 0;
+  return "▓".repeat(filled) + "░".repeat(10 - filled);
+}
+
+// Следующий пункт без ответа после index (по кругу); -1 — ответили на все
+function nextUnanswered(run, checked, index) {
+  const total = itemsOf(run).length;
+  for (let step = 1; step <= total; step++) {
+    const i = (index + step) % total;
+    if (!checked.has(i)) return i;
+  }
+  return -1;
+}
+
+function sectionsOf(run, checked) {
+  const list = [];
+  itemsOf(run).forEach((item, index) => {
+    const name = itemSection(item) || "Пункты";
+    let s = list.find((x) => x.name === name);
+    if (!s) list.push(s = { name, first: index, total: 0, done: 0, fails: 0, firstOpen: -1 });
+    s.total++;
+    const r = resultOf(checked.get(index));
+    if (r) s.done++;
+    if (r === "fail") s.fails++;
+    if (!r && s.firstOpen < 0) s.firstOpen = index;
+  });
+  return list;
+}
+
+// ---------- сообщение чек-листа ----------
+
+function headerLines(ctx, run, checks) {
+  const meta = KINDS[run.kind] || { emoji: "📋" };
+  const total = itemsOf(run).length;
+  const fails = checks.filter((c) => resultOf(c) === "fail").length;
+  return [
+    `${meta.emoji} <b>${esc(titleOf(run))}</b> · ${dayOf(run)}`,
+    `${progressBar(checks.length, total)} <b>${checks.length} из ${total}</b> · до ${timeOf(run.due_at, ctx.cfg.timezone)}` +
+      (fails ? ` · ❌ ${fails}` : ""),
+  ];
+}
+
+function summaryLines(ctx, run, checks) {
+  const tz = ctx.cfg.timezone;
+  const items = itemsOf(run);
+  const lines = [];
+  const fails = checks.filter((c) => resultOf(c) === "fail");
+  const measures = checks.filter((c) => (c.note || c.photo_file_id) && resultOf(c) === "ok");
+  lines.push("", `✅ В норме: <b>${checks.length - fails.length}</b> · ❌ Нарушений: <b>${fails.length}</b>`);
+  if (fails.length) {
+    lines.push("", "<b>❌ Нарушения:</b>");
+    for (const c of fails) {
+      const p = parseItem(items[c.item_index]);
+      lines.push(`• ${c.item_index + 1}. ${esc(shortOf(p.text))}` +
+        (c.note ? ` — «${esc(shortOf(c.note, 120))}»` : "") + (c.photo_file_id ? " 📸" : ""));
+    }
+  }
+  if (measures.length) {
+    lines.push("", "<b>🌡 Замеры:</b>");
+    for (const c of measures) {
+      const p = parseItem(items[c.item_index]);
+      lines.push(`• ${c.item_index + 1}. ${esc(shortOf(p.text, 50))}: ${esc(shortOf(c.note || "фото", 60))}` +
+        (c.photo_file_id ? " 📸" : ""));
+    }
+  }
+  if (run.completed_by_name) {
+    lines.push("", `🎉 Завершил(а): ${mention(run.completed_by_id, shortName(run.completed_by_name))} · ` +
+      `${timeOf(run.completed_at, tz)}`);
+  }
+  return lines;
+}
+
+// view: "item" — текущий пункт, "sections" — список разделов
+function runText(ctx, run, checks, view = "item") {
+  const lines = headerLines(ctx, run, checks);
+  const checked = checksMap(checks);
+  if (run.status === "done") return [...lines, ...summaryLines(ctx, run, checks)].join("\n").slice(0, 4000);
+  if (run.status === "cancelled") return [...lines, "", "🚫 <b>Чек-лист отменён.</b>"].join("\n");
+
+  if (view === "sections") {
+    lines.push("", "📋 <b>Разделы</b> — выберите, куда перейти:");
+    for (const s of sectionsOf(run, checked)) {
+      lines.push(`${s.done === s.total ? "✅" : "▫️"} ${esc(s.name)} — ${s.done}/${s.total}` +
+        (s.fails ? ` · ❌ ${s.fails}` : ""));
+    }
+    lines.push("", "<i>🔴 критично · 🟠 важно · 🌡 нужен замер</i>");
+    return lines.join("\n");
+  }
+
+  const items = itemsOf(run);
+  const index = Math.min(Math.max(run.cursor || 0, 0), items.length - 1);
+  const p = parseItem(items[index]);
+  const section = sectionsOf(run, checked).find((s) => s.name === (p.section || "Пункты"));
+  lines.push("");
+  if (section) lines.push(`📌 <b>${esc(section.name)}</b> · пункт ${index - section.first + 1} из ${section.total}`);
+  lines.push(`${labelOf(p)}<b>${index + 1}.</b> ${esc(p.text)}`);
+  if (p.measure) lines.push("<i>🌡 Нужен замер: нажмите «Внести показание» и пришлите фото или число.</i>");
+  const check = checked.get(index);
+  if (check) {
+    const tz = ctx.cfg.timezone;
+    lines.push("", (resultOf(check) === "fail" ? "❌ Нарушение" : "✅ В норме") +
+      ` — ${mention(check.user_id, shortName(check.user_name))}, ${timeOf(check.checked_at, tz)}` +
+      (check.note ? `: «${esc(shortOf(check.note, 120))}»` : "") + (check.photo_file_id ? " 📸" : ""));
+  }
+  return lines.join("\n");
+}
+
+function keyboard(run, checks, view = "item") {
+  if (run.status !== "open") return { inline_keyboard: [] };
+  const id = run.id;
+  if (view === "sections") {
+    const rows = sectionsOf(run, checksMap(checks)).map((s) => [btn(
+      `${s.done === s.total ? "✅" : "▫️"} ${shortOf(s.name, 30)} · ${s.done}/${s.total}`,
+      `cl:${id}:go:${s.firstOpen >= 0 ? s.firstOpen : s.first}`,
+    )]);
+    rows.push([btn("↩️ К текущему пункту", `cl:${id}:go:${run.cursor || 0}`)]);
+    return { inline_keyboard: rows };
+  }
+  const index = run.cursor || 0;
+  const p = parseItem(itemsOf(run)[index]);
+  const total = itemsOf(run).length;
+  return {
+    inline_keyboard: [
+      p.measure
+        ? [btn("🌡 Внести показание", `cl:${id}:ms:${index}`, "success"), btn("❌ Не в норме", `cl:${id}:no:${index}`, "danger")]
+        : [btn("✅ В норме", `cl:${id}:ok:${index}`, "success"), btn("❌ Нарушение", `cl:${id}:no:${index}`, "danger")],
+      [
+        btn("◀️ Назад", `cl:${id}:go:${(index - 1 + total) % total}`),
+        btn("📋 Разделы", `cl:${id}:sec`),
+        btn("Дальше ▶️", `cl:${id}:go:${(index + 1) % total}`),
+      ],
+      [btn("✏️ Исправить пункт", `cl:${id}:ed:${index}`)],
+    ],
+  };
 }
 
 function plain(markup) {
@@ -98,43 +236,37 @@ async function sendWithButtons(ctx, chatId, text, opts, markup) {
     ctx.tg.send(chatId, text, { ...opts, markup: plain(markup) });
 }
 
-async function editWithButtons(ctx, run, text, checks, page = 0) {
-  const markup = keyboard(run, checks, page);
+async function render(ctx, run, view = "item") {
+  const checks = await ctx.db.checklistChecks(run.id);
+  const text = runText(ctx, run, checks, view);
+  const markup = keyboard(run, checks, view);
   return (await ctx.tg.edit(run.chat_id, run.message_id, text, markup)) ||
     ctx.tg.edit(run.chat_id, run.message_id, text, plain(markup));
 }
 
-function runText(ctx, run, checks, rawPage = 0) {
-  const meta = KINDS[run.kind] || { emoji: "📋" };
-  const page = safePage(run, rawPage);
-  const checked = checksMap(checks);
-  const items = itemsOf(run);
-  const lines = [
-    `${meta.emoji} <b>${esc(titleOf(run))}</b> · ${esc(run.local_date)}`,
-    `Выполнено: <b>${checks.length} из ${items.length}</b> · срок: ${fmtDt(run.due_at, ctx.cfg.timezone)}`,
-  ];
-  if (pageCount(run) > 1) lines.push(`Страница ${page + 1} из ${pageCount(run)}`);
+// Все пункты отвечены — закрываем чек-лист
+async function completeIfDone(ctx, run, user) {
+  const checks = await ctx.db.checklistChecks(run.id);
+  if (checks.length < itemsOf(run).length) return false;
+  if (!(await ctx.db.completeChecklistRun(run.id, user.id, fullName(user)))) return false;
+  if (run.reminder_message_id) await ctx.tg.del(run.chat_id, run.reminder_message_id);
+  await render(ctx, await ctx.db.getChecklistRun(run.id));
+  return true;
+}
 
-  let section = "";
-  for (const { item, index } of pageEntries(run, page)) {
-    const currentSection = itemSection(item);
-    if (currentSection && currentSection !== section) {
-      section = currentSection;
-      lines.push("", `📌 <b>${esc(section)}</b>`);
-    }
-    const check = checked.get(index);
-    lines.push(`${check ? "✅" : "⬜"} <b>${index + 1}.</b> ${esc(itemText(item))}`);
-    if (check) lines.push(`   ${mention(check.user_id, shortName(check.user_name))} · ${fmtDt(check.checked_at, ctx.cfg.timezone)}`);
+// Запрос ответа на сообщение (замер, комментарий к нарушению, новый текст пункта)
+async function askReply(ctx, run, call, index, kind, text) {
+  const sent = await ctx.tg.send(run.chat_id, text, {
+    thread: run.thread_id,
+    replyTo: run.message_id,
+    markup: { force_reply: true, selective: true, input_field_placeholder: kind === "edit" ? "Новый текст пункта" : "Фото или текст" },
+  });
+  if (sent) {
+    await ctx.db.addChecklistPrompt({
+      chatId: run.chat_id, messageId: sent.message_id, runId: run.id, itemIndex: index, kind, userId: call.from.id,
+    });
   }
-  if (run.status === "done") {
-    lines.push("", `🎉 <b>Всё выполнено.</b> Завершил(а): ${mention(run.completed_by_id, shortName(run.completed_by_name))}`);
-  } else if (run.status === "cancelled") {
-    lines.push("", "🚫 <b>Чек-лист отменён.</b>");
-  } else {
-    lines.push("", "Нажмите на пункт после выполнения. Повторное нажатие снимет отметку." +
-      (pageCount(run) > 1 ? " Переходы ◀️ ▶️ открывают другие пункты." : ""));
-  }
-  return lines.join("\n");
+  return sent;
 }
 
 async function publishRun(ctx, run) {
@@ -208,7 +340,7 @@ export async function handleChecklistCommand(ctx, msg, cmd, args, admin) {
     await showStatus(ctx, msg);
     return true;
   }
-  const known = ["checklist", "checklist_set", "checklist_cancel", "checklist_off", "checklist_on"];
+  const known = ["checklist", "checklist_set", "checklist_cancel", "checklist_off", "checklist_on", "punkt_add"];
   if (!known.includes(cmd)) return false;
   if (!(admin || await isChatAdmin(ctx, msg.chat.id, msg.from.id))) {
     await ctx.tg.reply(msg, "Настраивать и запускать чек-листы могут только администраторы.");
@@ -217,6 +349,33 @@ export async function handleChecklistCommand(ctx, msg, cmd, args, admin) {
 
   const chatId = msg.chat.id;
   const threadId = threadOf(msg);
+
+  // /punkt_add Раздел | текст — добавить пункт в конец раздела (со следующего обхода)
+  if (cmd === "punkt_add") {
+    const [section, text] = splitArgs(args, 2);
+    const templates = await ctx.db.checklistTemplates(chatId, threadId);
+    const template = templates.find((t) => t.kind === "opening") || templates[0];
+    if (!template || !section || !text) {
+      await ctx.tg.reply(msg, "Использование: <code>/punkt_add Зона кассы | Кофемашина чистая (D1)</code>" +
+        (template ? "" : "\nВ этой теме ещё нет чек-листа."));
+      return true;
+    }
+    const items = itemsOf(template);
+    const p = parseItem({ section, text });
+    const item = { section, text: p.text, level: p.level, measure: p.measure };
+    let at = items.length;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (itemSection(items[i]).toLowerCase() === section.toLowerCase()) {
+        at = i + 1;
+        item.section = itemSection(items[i]);
+        break;
+      }
+    }
+    items.splice(at, 0, item);
+    await ctx.db.setChecklistTemplateItems(template.id, items);
+    await ctx.tg.reply(msg, `✅ Пункт добавлен в раздел «${esc(item.section)}» (№${at + 1}) — со следующего обхода.`);
+    return true;
+  }
 
   if (cmd === "checklist_set") {
     const [head, rawItems] = splitArgs(args, 2);
@@ -270,9 +429,7 @@ export async function handleChecklistCommand(ctx, msg, cmd, args, admin) {
       return true;
     }
     await ctx.db.cancelChecklistRun(run.id);
-    const cancelled = { ...run, status: "cancelled" };
-    const checks = await ctx.db.checklistChecks(run.id);
-    if (run.message_id) await editWithButtons(ctx, cancelled, runText(ctx, cancelled, checks), checks);
+    if (run.message_id) await render(ctx, { ...run, status: "cancelled" });
     await ctx.tg.reply(msg, `🚫 Чек-лист ${KINDS[kind].title} отменён. Теперь его можно запустить заново.`);
     return true;
   }
@@ -290,11 +447,11 @@ export async function handleChecklistCommand(ctx, msg, cmd, args, admin) {
   return true;
 }
 
-// Новые кнопки: cl:<run>:i:<item>:<page> и cl:<run>:p:<page>.
-// Старые cl:<run>:<item> продолжают работать для уже опубликованных чек-листов.
+// Кнопки: cl:<run>:ok|no|ms|go|ed:<пункт>, cl:<run>:sec.
+// Кнопки прежней версии (cl:<run>:<пункт>, cl:<run>:i:…, cl:<run>:p:…) просто открывают текущий пункт.
 export async function onChecklistButton(ctx, call) {
-  const parts = call.data.split(":");
-  const run = await ctx.db.getChecklistRun(Number(parts[1]));
+  const [, rawRun, action, rawIndex] = call.data.split(":");
+  let run = await ctx.db.getChecklistRun(Number(rawRun));
   if (!run || run.chat_id !== call.message.chat.id) {
     await ctx.tg.answer(call.id, "Чек-лист не найден.", true);
     return;
@@ -303,33 +460,143 @@ export async function onChecklistButton(ctx, call) {
     await ctx.tg.answer(call.id, run.status === "done" ? "Чек-лист уже выполнен." : "Чек-лист отменён.", true);
     return;
   }
-  const checks = await ctx.db.checklistChecks(run.id);
-  if (parts[2] === "p") {
-    const page = safePage(run, Number(parts[3]));
-    await editWithButtons(ctx, run, runText(ctx, run, checks, page), checks, page);
-    await ctx.tg.answer(call.id, `Страница ${page + 1} из ${pageCount(run)}`);
+  const items = itemsOf(run);
+  const index = Number(rawIndex);
+  const validIndex = Number.isInteger(index) && index >= 0 && index < items.length;
+  const p = validIndex ? parseItem(items[index]) : null;
+
+  if (action === "sec") {
+    await render(ctx, run, "sections");
+    await ctx.tg.answer(call.id);
+    return;
+  }
+  if (!validIndex) {
+    await render(ctx, run);
+    await ctx.tg.answer(call.id);
     return;
   }
 
-  const legacy = parts[2] !== "i";
-  const index = Number(legacy ? parts[2] : parts[3]);
-  const page = legacy ? Math.floor(index / PAGE_SIZE) : safePage(run, Number(parts[4]));
-  if (!Number.isInteger(index) || index < 0 || index >= itemsOf(run).length) {
-    await ctx.tg.answer(call.id, "Пункт не найден.", true);
+  if (action === "go") {
+    await ctx.db.setChecklistCursor(run.id, index);
+    await render(ctx, { ...run, cursor: index });
+    await ctx.tg.answer(call.id);
     return;
   }
-  const checked = await ctx.db.toggleChecklistItem(run.id, index, call.from.id, fullName(call.from));
-  const updatedChecks = await ctx.db.checklistChecks(run.id);
-  if (updatedChecks.length === itemsOf(run).length) {
-    if (await ctx.db.completeChecklistRun(run.id, call.from.id, fullName(call.from))) {
-      const done = await ctx.db.getChecklistRun(run.id);
-      await editWithButtons(ctx, done, runText(ctx, done, updatedChecks, page), updatedChecks, page);
-      if (run.reminder_message_id) await ctx.tg.del(run.chat_id, run.reminder_message_id);
+
+  if (action === "ok" || action === "no") {
+    await ctx.db.setChecklistAnswer(run.id, index, call.from.id, fullName(call.from), action === "ok" ? "ok" : "fail");
+    const checked = checksMap(await ctx.db.checklistChecks(run.id));
+    const next = nextUnanswered(run, checked, index);
+    if (next >= 0) await ctx.db.setChecklistCursor(run.id, next);
+    run = await ctx.db.getChecklistRun(run.id);
+    if (action === "no") {
+      await askReply(ctx, run, call, index, "fail",
+        `❌ <b>${index + 1}.</b> ${esc(shortOf(p.text))}\n${mention(call.from.id, fullName(call.from))}, ` +
+        "что не так? Пришлите комментарий или фото ответом на это сообщение (по желанию).");
     }
-  } else {
-    await editWithButtons(ctx, run, runText(ctx, run, updatedChecks, page), updatedChecks, page);
+    if (!(await completeIfDone(ctx, run, call.from))) await render(ctx, run);
+    await ctx.tg.answer(call.id, action === "ok" ? "✅ В норме" : "❌ Отмечено нарушение");
+    return;
   }
-  await ctx.tg.answer(call.id, checked ? "Пункт отмечен." : "Отметка снята.");
+
+  if (action === "ms") {
+    await askReply(ctx, run, call, index, "measure",
+      `🌡 <b>${index + 1}.</b> ${esc(p.text)}\n${mention(call.from.id, fullName(call.from))}, ` +
+      "пришлите фото термометра и/или показание ответом на это сообщение.");
+    await ctx.tg.answer(call.id, "Пришлите фото или показание ответом на сообщение бота.");
+    return;
+  }
+
+  if (action === "ed") {
+    if (!(await isChatAdmin(ctx, run.chat_id, call.from.id))) {
+      await ctx.tg.answer(call.id, "Исправлять пункты могут только администраторы.", true);
+      return;
+    }
+    await askReply(ctx, run, call, index, "edit",
+      `✏️ <b>Пункт ${index + 1}</b> сейчас:\n«${esc(p.text)}»\n\n` +
+      "Пришлите новый текст ответом на это сообщение. Важность можно указать в конце: (D3) — 🔴, (D2) — 🟠.\n" +
+      "Чтобы убрать пункт, ответьте словом <code>удалить</code>.");
+    await ctx.tg.answer(call.id);
+  }
+}
+
+// Ответы на запросы бота: показание, комментарий к нарушению, новый текст пункта. true — обработано
+export async function handleChecklistReply(ctx, msg) {
+  if (!msg.reply_to_message) return false;
+  const prompt = await ctx.db.checklistPrompt(msg.chat.id, msg.reply_to_message.message_id);
+  if (!prompt) return false;
+  let run = await ctx.db.getChecklistRun(prompt.run_id);
+  if (!run) return false;
+  const note = (msg.text || msg.caption || "").trim();
+  const photo = msg.photo?.length ? msg.photo.at(-1).file_id : null;
+  const index = prompt.item_index;
+
+  if (prompt.kind === "edit") {
+    if (!(await isChatAdmin(ctx, msg.chat.id, msg.from.id))) return true;
+    if (!note) return true;
+    const result = await editTemplateItem(ctx, run, index, note);
+    await ctx.db.deleteChecklistPrompt(msg.chat.id, prompt.message_id);
+    await ctx.tg.del(msg.chat.id, prompt.message_id);
+    await ctx.tg.del(msg.chat.id, msg.message_id);
+    if (result === "deleted") {
+      await ctx.tg.reply(msg, `🗑 Пункт ${index + 1} убран из чек-листа — изменения со следующего обхода.`);
+    } else if (run.status === "open") {
+      await render(ctx, await ctx.db.getChecklistRun(run.id));
+    }
+    return true;
+  }
+
+  if (!note && !photo) {
+    await ctx.tg.reply(msg, "Пришлите фото или текст ответом на сообщение бота.");
+    return true;
+  }
+  if (prompt.kind === "measure") {
+    await ctx.db.setChecklistAnswer(run.id, index, msg.from.id, fullName(msg.from), "ok");
+  }
+  await ctx.db.setChecklistNote(run.id, index, note || null, photo);
+  await ctx.db.deleteChecklistPrompt(msg.chat.id, prompt.message_id);
+  await ctx.tg.del(msg.chat.id, prompt.message_id);
+
+  run = await ctx.db.getChecklistRun(run.id);
+  if (run.status === "open") {
+    // Замер на текущем пункте — переходим к следующему
+    if (prompt.kind === "measure" && (run.cursor || 0) === index) {
+      const next = nextUnanswered(run, checksMap(await ctx.db.checklistChecks(run.id)), index);
+      if (next >= 0) await ctx.db.setChecklistCursor(run.id, next);
+      run = await ctx.db.getChecklistRun(run.id);
+    }
+    if (!(await completeIfDone(ctx, run, msg.from))) await render(ctx, run);
+  } else {
+    await render(ctx, run);
+  }
+  return true;
+}
+
+// Правка пункта в шаблоне (и в сегодняшнем чек-листе, если просто новый текст)
+async function editTemplateItem(ctx, run, index, newText) {
+  const template = await ctx.db.getChecklistTemplateById(run.template_id);
+  const runItems = itemsOf(run);
+  const old = runItems[index];
+  if (!template) return "missing";
+  const tplItems = itemsOf(template);
+  let tplIndex = tplItems.findIndex((it) => itemText(it) === itemText(old));
+  if (tplIndex < 0) tplIndex = index < tplItems.length ? index : -1;
+
+  if (/^удалить$/i.test(newText.trim())) {
+    if (tplIndex >= 0) tplItems.splice(tplIndex, 1);
+    await ctx.db.setChecklistTemplateItems(template.id, tplItems);
+    return "deleted";
+  }
+  const prev = parseItem(old);
+  const next = parseItem({ section: prev.section, text: newText });
+  const item = { section: prev.section, text: next.text, level: next.level || prev.level, measure: next.measure || prev.measure };
+  if (tplIndex >= 0) tplItems[tplIndex] = item;
+  await ctx.db.setChecklistTemplateItems(template.id, tplItems);
+  if (run.status === "open") {
+    runItems[index] = item;
+    await ctx.db.setChecklistRunItems(run.id, runItems);
+  }
+  return "edited";
 }
 
 // Планировщик: публикация по местному времени и одно напоминание после срока.
@@ -342,7 +609,7 @@ export async function checkChecklists(ctx) {
 
   for (const run of await ctx.db.dueChecklistRuns(isoNow(), BATCH)) {
     const checks = await ctx.db.checklistChecks(run.id);
-    if (run.message_id && await ctx.tg.messageGone(run.chat_id, run.message_id, plain(keyboard(run, checks)))) {
+    if (run.message_id && await ctx.tg.messageGone(run.chat_id, run.message_id, keyboard(run, checks))) {
       await ctx.db.cancelChecklistRun(run.id);
       continue;
     }
@@ -354,9 +621,9 @@ export async function checkChecklists(ctx) {
       `Выполнено ${checks.length} из ${itemsOf(run).length}.`,
       "",
       "<b>Осталось:</b>",
-      ...missing.slice(0, 5).map(({ item, index }) => `⬜ ${index + 1}. ${esc(itemText(item))}`),
+      ...missing.slice(0, 5).map(({ item, index }) => `▫️ ${index + 1}. ${esc(shortOf(parseItem(item).text))}`),
     ];
-    if (missing.length > 5) lines.push(`… и ещё ${missing.length - 5}. Откройте сообщение чек-листа, чтобы продолжить.`);
+    if (missing.length > 5) lines.push(`… и ещё ${missing.length - 5}. Продолжите в сообщении чек-листа.`);
     const sent = await ctx.tg.send(run.chat_id, lines.join("\n"),
       { thread: run.thread_id, replyTo: run.message_id });
     await ctx.db.markChecklistRunReminded(run.id, sent?.message_id || null);

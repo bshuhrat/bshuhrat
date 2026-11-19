@@ -85,6 +85,11 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS checklist_checks (
     run_id INTEGER NOT NULL, item_index INTEGER NOT NULL, user_id INTEGER NOT NULL,
     user_name TEXT NOT NULL, checked_at TEXT NOT NULL, PRIMARY KEY (run_id, item_index))`,
+  // Запросы ответа в чек-листе: замер, комментарий к нарушению, новый текст пункта
+  `CREATE TABLE IF NOT EXISTS checklist_prompts (
+    chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, run_id INTEGER NOT NULL,
+    item_index INTEGER NOT NULL, kind TEXT NOT NULL, user_id INTEGER, created_at TEXT NOT NULL,
+    PRIMARY KEY (chat_id, message_id))`,
   // Очередь разбора отчётов ИИ
   `CREATE TABLE IF NOT EXISTS report_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
@@ -110,6 +115,10 @@ const MIGRATIONS = [
   "ALTER TABLE report_jobs ADD COLUMN location TEXT",
   "ALTER TABLE checklist_templates ADD COLUMN title TEXT",
   "ALTER TABLE checklist_runs ADD COLUMN title TEXT",
+  "ALTER TABLE checklist_runs ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE checklist_checks ADD COLUMN result TEXT",
+  "ALTER TABLE checklist_checks ADD COLUMN note TEXT",
+  "ALTER TABLE checklist_checks ADD COLUMN photo_file_id TEXT",
 ];
 
 let schemaReady = false;
@@ -803,6 +812,59 @@ export class Database {
       "DELETE FROM checklist_checks WHERE run_id = ? AND item_index = ?", runId, itemIndex,
     );
     return false;
+  }
+
+  // Ответ по пункту: ok — в норме, fail — нарушение. Повторный ответ заменяет прежний
+  setChecklistAnswer(runId, itemIndex, userId, userName, result) {
+    return this.run(
+      `INSERT INTO checklist_checks (run_id, item_index, user_id, user_name, checked_at, result)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (run_id, item_index) DO UPDATE SET user_id = excluded.user_id,
+       user_name = excluded.user_name, checked_at = excluded.checked_at, result = excluded.result,
+       note = NULL, photo_file_id = NULL`,
+      runId, itemIndex, userId, userName, nowIso(), result,
+    );
+  }
+
+  setChecklistNote(runId, itemIndex, note, photoFileId) {
+    return this.run(
+      "UPDATE checklist_checks SET note = ?, photo_file_id = ? WHERE run_id = ? AND item_index = ?",
+      note, photoFileId, runId, itemIndex,
+    );
+  }
+
+  setChecklistCursor(runId, index) {
+    return this.run("UPDATE checklist_runs SET cursor = ? WHERE id = ?", index, runId);
+  }
+
+  setChecklistRunItems(runId, items) {
+    return this.run("UPDATE checklist_runs SET items = ? WHERE id = ?", JSON.stringify(items), runId);
+  }
+
+  getChecklistTemplateById(id) {
+    return this.one("SELECT * FROM checklist_templates WHERE id = ?", id);
+  }
+
+  setChecklistTemplateItems(id, items) {
+    return this.run(
+      "UPDATE checklist_templates SET items = ?, updated_at = ? WHERE id = ?", JSON.stringify(items), nowIso(), id,
+    );
+  }
+
+  addChecklistPrompt({ chatId, messageId, runId, itemIndex, kind, userId }) {
+    return this.run(
+      `INSERT OR REPLACE INTO checklist_prompts (chat_id, message_id, run_id, item_index, kind, user_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      chatId, messageId, runId, itemIndex, kind, userId, nowIso(),
+    );
+  }
+
+  checklistPrompt(chatId, messageId) {
+    return this.one("SELECT * FROM checklist_prompts WHERE chat_id = ? AND message_id = ?", chatId, messageId);
+  }
+
+  deleteChecklistPrompt(chatId, messageId) {
+    return this.run("DELETE FROM checklist_prompts WHERE chat_id = ? AND message_id = ?", chatId, messageId);
   }
 
   async completeChecklistRun(id, userId, userName) {

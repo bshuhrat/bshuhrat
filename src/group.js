@@ -4,7 +4,7 @@ import { handleAdminEdit } from "./adminedit.js";
 import { handleReportMessage } from "./reports.js";
 import { handleExchangeCommand, handleExchangeMessage, onExchangeButton } from "./exchanges.js";
 import { handleImportantMessage, onImportantButton } from "./important.js";
-import { handleChecklistCommand, onChecklistButton } from "./checklists.js";
+import { handleChecklistCommand, handleChecklistReply, onChecklistButton } from "./checklists.js";
 import { handleRepairCommand, handleRepairMessage, onRepairButton } from "./repairs.js";
 import { acceptSubmission, closeTask, publishTask, registerRequest } from "./services.js";
 import { taskSummary } from "./stats.js";
@@ -40,6 +40,7 @@ const HELP_ADMIN = `
 /checklist_set <i>открытие 09:00 45 | пункт 1; пункт 2</i> — чек-лист и расписание
 /checklist <i>открытие</i> — опубликовать сейчас, /checklist_cancel <i>открытие</i> — отменить
 /checklist_off <i>открытие</i> — выключить расписание, /checklist_on <i>открытие</i> — включить
+Пункт чек-листа: кнопка «✏️ Исправить пункт» в самом чек-листе; добавить — <code>/punkt_add Раздел | текст</code>
 /photo_topic — сделать текущую тему темой фото-исправлений (<code>/photo_topic off</code> — выключить)
 Не согласны с фото-исправлением — ответьте (reply) на альбом словом <code>вернуть</code> (можно с причиной: <code>вернуть плохо видно</code>). Бот удалит ваше сообщение и вернёт фото в работу
 В теме поломок: <code>/kw_add слово</code> / <code>/kw_del слово</code> — слова, на которые бот реагирует
@@ -82,6 +83,8 @@ export async function handleGroupMessage(ctx, msg) {
   if (!user || user.is_bot) return;
   await db.touchMember(chatId, user.id, user.username, fullName(user));
 
+  // Ответ на запрос чек-листа: замер, комментарий к нарушению, новый текст пункта
+  if (await handleChecklistReply(ctx, msg)) return;
   // Админ ответил на альбом с исправлением словом «вернуть»
   if (await handleAdminReturn(ctx, msg)) return;
   // Админ исправляет текст бота: ответ на сообщение бота «исправить <новый текст>»
