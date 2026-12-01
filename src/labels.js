@@ -20,7 +20,7 @@ const sessionButtons = (run,index) => ({ inline_keyboard: [
   [{text:"↩️ Отменить / переснять", callback_data:`cl:${run}:lc:${index}`}]
 ] });
 const alarmButtons = id => ({inline_keyboard:[[
-  {text:"✅ Использовано",callback_data:`lal:${id}:used`},
+  {text:"✅ Использовано до срока",callback_data:`lal:${id}:used`},
   {text:"🗑 Списано",callback_data:`lal:${id}:discarded`}
 ]]});
 
@@ -80,8 +80,8 @@ export async function startLabelSession(ctx,run,index,item,call) {
   if (!created.changes) {await ctx.tg.answer(call.id,"Проверка уже запущена.",true);return;}
   const sent=await ctx.tg.send(run.chat_id,
     `🏷 <b>Проверка маркировок · ${esc(item.section||"Пункт "+(index+1))}</b>\n${esc(item.text)}\n\n`+
-    `${mention(call.from.id,fullName(call.from))}, сфотографируйте ВСЕ продукты этой зоны. Можно несколько фото или альбом. Отправьте ответом на это сообщение; также принимаются фото в этой теме во время вашей проверки.\n\n`+
-    "Дождитесь результатов по каждому фото. Сверьте распознанные названия, даты и время с этикетками. Затем нажмите «Все фото проверены — подтвердить». ИИ не видит продукты вне кадра. При ошибке нажмите «Отменить / переснять».",
+    `${mention(call.from.id,fullName(call.from))}, сфотографируйте ВСЕ продукты этой зоны. Можно несколько фото или альбом. Отправьте ответом на это сообщение. Для альбома ответьте на это сообщение при отправке.\n\n`+
+    "До 30 фото за проверку. Дождитесь результатов по каждому фото. Сверьте распознанные названия, даты и время с этикетками. Затем нажмите «Все фото проверены — подтвердить». ИИ не видит продукты вне кадра. При ошибке нажмите «Отменить / переснять».",
     {thread:run.thread_id,replyTo:run.message_id,markup:sessionButtons(run.id,index)});
   if (!sent) {
     await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=?",created.lastId);
@@ -93,7 +93,7 @@ export async function startLabelSession(ctx,run,index,item,call) {
 
 export async function cancelLabelSession(ctx,run,index,call) {
   const session=await activeLabelSession(ctx,run.id,index);
-  if (!session || session.user_id!==call.from.id || session.status!=="active") {
+  if (!session || session.user_id!==call.from.id || session.status!=="active" || session.prompt_id!==call.message.message_id) {
     await ctx.tg.answer(call.id,"Отменить может только участник, начавший проверку.",true);return;
   }
   await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=? AND status='active'",session.id);
@@ -101,20 +101,23 @@ export async function cancelLabelSession(ctx,run,index,call) {
   await ctx.tg.answer(call.id,"Проверка отменена.");
 }
 
-// Фото в теме принимаем только от автора активной сессии, не отдаём их модулю нарушений.
+// Фото-ответы и части альбома принимаем только от автора активной сессии.
 export async function handleLabelPhoto(ctx,msg) {
   const reply=msg.reply_to_message?.message_id;
   let session=reply?await ctx.db.one("SELECT s.* FROM label_sessions s JOIN checklist_runs r ON r.id=s.run_id WHERE s.chat_id=? AND s.prompt_id=? AND s.status='active' AND r.status='open'",msg.chat.id,reply):null;
   if (session && session.user_id!==msg.from.id) {await ctx.tg.reply(msg,"Фото должен отправить участник, начавший проверку.");return true;}
-  if (!session && msg.photo?.length) {
+  if (!session && !reply && msg.media_group_id && msg.photo?.length) {
     const sessions=await ctx.db.all("SELECT s.* FROM label_sessions s JOIN checklist_runs r ON r.id=s.run_id WHERE s.chat_id=? AND s.thread_id=? AND s.user_id=? AND s.status='active' AND r.status='open'",msg.chat.id,threadOf(msg),msg.from.id);
     if (sessions.length>1) {await ctx.tg.reply(msg,"Ответьте на сообщение нужной проверки маркировки.");return true;}
     session=sessions[0];
   }
   if (!session) return false;
   if (!msg.photo?.length) {await ctx.tg.reply(msg,"Пришлите фото маркировок (не текст). Для завершения используйте кнопку в сообщении проверки.");return true;}
-  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id) SELECT id,?,? FROM label_sessions WHERE id=? AND status='active'",msg.message_id,msg.photo.at(-1).file_id,session.id);
+  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id) SELECT id,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=?)<30",msg.message_id,msg.photo.at(-1).file_id,session.id,session.id);
   if (inserted.changes) await ctx.tg.reply(msg,"📥 Фото принято. Результат появится здесь после обработки.");
+  else if (!(await ctx.db.one("SELECT id FROM label_photos WHERE session_id=? AND message_id=?",session.id,msg.message_id))) {
+    await ctx.tg.reply(msg,"Фото не принято: проверка завершается или достигнут лимит 30 фото. Не подтверждайте неполную проверку; при необходимости отмените и переснимите фото группами.");
+  }
   return true;
 }
 
@@ -157,7 +160,7 @@ export async function processLabelJobs(ctx) {
 
 export async function finishLabelSession(ctx,run,index,item,call) {
   const session=await activeLabelSession(ctx,run.id,index);
-  if(!session || session.user_id!==call.from.id || session.status!=="active") {await ctx.tg.answer(call.id,"Подтвердить может только участник, начавший проверку.",true);return false;}
+  if(!session || session.user_id!==call.from.id || session.status!=="active" || session.prompt_id!==call.message.message_id) {await ctx.tg.answer(call.id,"Подтвердить может только участник, начавший проверку.",true);return false;}
   const locked=await ctx.db.run("UPDATE label_sessions SET status='finalizing' WHERE id=? AND status='active'",session.id);
   if(!locked.changes) {await ctx.tg.answer(call.id,"Проверка уже завершается.");return false;}
   try {
@@ -181,9 +184,11 @@ export async function finishLabelSession(ctx,run,index,item,call) {
        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(run_id,item_index) DO UPDATE SET user_id=excluded.user_id,
        user_name=excluded.user_name,checked_at=excluded.checked_at,result=excluded.result,note=excluded.note,photo_file_id=excluded.photo_file_id`)
       .bind(run.id,index,call.from.id,fullName(call.from),nowIso(),status,note,photos[0].file_id)];
-    for(const r of soon) {
+    if(soon.length) {
+      const alarms=soon.map(r=>({product:r.name,expires:r.expires,remind:iso(Date.parse(r.expires)-ctx.cfg.labelRemindMinutes*60000)}));
       stmts.push(d1.prepare(`INSERT OR IGNORE INTO label_alarms(run_id,item_index,chat_id,thread_id,product,zone,expires_at,remind_at)
-        VALUES(?,?,?,?,?,?,?,?)`).bind(run.id,index,run.chat_id,run.thread_id,r.name,zone,r.expires,iso(Date.parse(r.expires)-ctx.cfg.labelRemindMinutes*60000)));
+        SELECT ?,?,?,?,json_extract(value,'$.product'),?,json_extract(value,'$.expires'),json_extract(value,'$.remind') FROM json_each(?)`)
+        .bind(run.id,index,run.chat_id,run.thread_id,zone,JSON.stringify(alarms)));
     }
     stmts.push(d1.prepare("UPDATE label_sessions SET status='done' WHERE id=? AND status='finalizing'").bind(session.id));
     await d1.batch(stmts);
@@ -222,7 +227,6 @@ export async function onLabelAlarm(ctx,call) {
   const [,raw,action]=call.data.split(":");
   const a=await ctx.db.one("SELECT * FROM label_alarms WHERE id=?",Number(raw));
   if(!a || a.chat_id!==call.message.chat.id || a.thread_id!==threadOf(call.message) || !["used","discarded"].includes(action)) {await ctx.tg.answer(call.id,"Будильник не найден.",true);return;}
-  if(action==="used" && a.expires_at<=nowIso()) {await ctx.tg.answer(call.id,"Срок истёк. Если продукт использован ранее, подтвердите это менеджеру; просроченное нужно списать.",true);return;}
   const closed=await ctx.db.run("UPDATE label_alarms SET closed_at=?,closed_by=?,resolution=? WHERE id=? AND closed_at IS NULL",nowIso(),call.from.id,action,a.id);
   if(!closed.changes) {await ctx.tg.answer(call.id,"Будильник уже закрыт.");return;}
   await ctx.tg.edit(a.chat_id,call.message.message_id,`✅ <b>${esc(a.product)}</b> · ${action==="used"?"Использовано до срока":"Списано"}\nЗона: ${esc(a.zone)}\nПодтвердил(а): ${mention(call.from.id,fullName(call.from))}`);

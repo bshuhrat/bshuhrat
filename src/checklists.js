@@ -258,6 +258,7 @@ async function render(ctx, run, view = "item") {
 async function completeIfDone(ctx, run, user) {
   const checks = await ctx.db.checklistChecks(run.id);
   if (checks.length < itemsOf(run).length) return false;
+  if (await ctx.db.one("SELECT id FROM label_sessions WHERE run_id=? AND status IN ('active','finalizing') LIMIT 1",run.id)) return false;
   if (!(await ctx.db.completeChecklistRun(run.id, user.id, fullName(user)))) return false;
   if (run.reminder_message_id) await ctx.tg.del(run.chat_id, run.reminder_message_id);
   await render(ctx, await ctx.db.getChecklistRun(run.id));
