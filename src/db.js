@@ -107,6 +107,7 @@ const SCHEMA = [
     chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL, product TEXT NOT NULL, zone TEXT NOT NULL,
     expires_at TEXT NOT NULL, remind_at TEXT NOT NULL, warned INTEGER NOT NULL DEFAULT 0,
     expired INTEGER NOT NULL DEFAULT 0, closed_at TEXT, closed_by INTEGER, resolution TEXT,
+    night_risk INTEGER NOT NULL DEFAULT 0, reopen_at TEXT, close_at TEXT, reopen_warned INTEGER NOT NULL DEFAULT 0,
     UNIQUE(run_id,item_index,product,expires_at))`,
   // Очередь разбора отчётов ИИ
   `CREATE TABLE IF NOT EXISTS report_jobs (
@@ -138,6 +139,10 @@ const MIGRATIONS = [
   "ALTER TABLE checklist_checks ADD COLUMN note TEXT",
   "ALTER TABLE checklist_checks ADD COLUMN photo_file_id TEXT",
   "ALTER TABLE label_photos ADD COLUMN submitted_at TEXT",
+  "ALTER TABLE label_alarms ADD COLUMN night_risk INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE label_alarms ADD COLUMN reopen_at TEXT",
+  "ALTER TABLE label_alarms ADD COLUMN close_at TEXT",
+  "ALTER TABLE label_alarms ADD COLUMN reopen_warned INTEGER NOT NULL DEFAULT 0",
 ];
 
 let schemaReady = false;

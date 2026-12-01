@@ -288,6 +288,10 @@ export async function readLabelImage(ctx, fileId, system, prompt) {
             typeof i.thawStart === "string" && typeof i.thawReady === "string" &&
             Array.isArray(i.dateRows) && i.dateRows.length<=6 && i.dateRows.every(d=>typeof d==="string") &&
             typeof i.unlabeledDates==="boolean" && typeof i.temperature==="string" &&
+            typeof i.visibleProduct==="string" && ["match","mismatch","unknown"].includes(i.productMatch) &&
+            ["display","cash_back","dough","topping","packing","defrost","prepared_storage","courier_fridge","unknown"].includes(i.observedZone) &&
+            (i.measuredTemp===null || (typeof i.measuredTemp==="number" && Number.isFinite(i.measuredTemp))) &&
+            ["product","storage","unknown"].includes(i.temperatureSource) &&
             ["defrost","working","both","unknown"].includes(i.labelType) &&
             ["ok", "violation", "unclear"].includes(i.state))) return parsed.items;
     } catch (e) {

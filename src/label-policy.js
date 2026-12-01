@@ -1,0 +1,49 @@
+import { localParts, parseDeadline } from "./utils.js";
+const iso=ms=>new Date(ms).toISOString().slice(0,19)+"Z";
+const short=(x,n=110)=>String(x||"").slice(0,n);
+export function parseLabelHours(raw) {
+ const v=String(raw||"").trim();
+ if(v==="24/7") return {continuous:true};
+ const m=v.match(/^(\d{2}:\d{2})\s+(\d{2}:\d{2})$/);
+ if(!m || m.slice(1).some(t=>+t.slice(0,2)>23 || +t.slice(3)>59) || m[1]===m[2]) return null;
+ return {open:m[1],close:m[2]};
+}
+function dayOffset(day,n){return new Date(Date.parse(day+"T00:00:00Z")+n*86400000).toISOString().slice(0,10);}
+function localClock(day,time,tz){return Date.parse(parseDeadline(day.split("-").reverse().join(".")+" "+time,tz));}
+export function labelAlarmPlan(expires,now,tz,hours,leadMinutes=15){
+ const end=Date.parse(expires);if(!Number.isFinite(end)||end<=now)return null;
+ const lead=leadMinutes*60000;
+ if(!hours||hours.continuous)return {remind:iso(end-lead),night:false,reopen:null,close:null,unknown:!hours};
+ const day=localParts(new Date(now),tz).date,intervals=[];
+ for(let n=-1;n<=3;n++){const d=dayOffset(day,n);intervals.push({open:localClock(d,hours.open,tz),close:localClock(hours.close<hours.open?dayOffset(d,1):d,hours.close,tz)});}
+ const shift=intervals.find(x=>x.open<=now&&now<x.close);
+ const horizon=(shift?intervals.find(x=>x.open>shift.close):intervals.find(x=>x.open>now))?.open;
+ if(!Number.isFinite(horizon)||end>horizon)return null;
+ const night=shift?end>=shift.close:true,close=shift?.close??null;
+ return {remind:iso(night?(close===null?now:Math.min(end-lead,close-lead)):end-lead),night,reopen:night?iso(horizon):null,close:night&&close!==null?iso(close):null,unknown:false};
+}
+export function labelTemperature(raw){
+ const t=String(raw||"").trim().replace(/−/g,"-").replace(/,/g,".").replace(/[()]/g,"").replace(/°\s*[CcСс]/gi,"").trim();
+ const one=t.match(/^([+-]?\d+(?:\.\d+)?)$/);
+ if(one)return {min:+one[1],max:+one[1]};
+ // Между числами обязателен разделитель или знак второго числа.
+ const m=t.match(/^([+-]?\d+(?:\.\d+)?)(?:\s*(?:…|\.\.|–|—|до|-)\s*|\s+)([+-]?\d+(?:\.\d+)?)$/i)||t.match(/^([+-]?\d+(?:\.\d+)?)\s*([+-]\d+(?:\.\d+)?)$/);
+ return m&&+m[1]<=+m[2]?{min:+m[1],max:+m[2]}:null;
+}
+const ZONE_NAMES={display:"Витрина и десертница",cash_back:"Задняя линия кассы",dough:"Раскатка",topping:"Линия начинения",packing:"Упаковка",defrost:"Зона дефростации",prepared_storage:"Хранение нарезанных ингредиентов",courier_fridge:"Холодильник курьеров"};
+export function checkLabelEvidence(result,item,zone){
+ const expected=labelTemperature(item.temperature),product=item.productMatch||"unknown",actualZone=item.observedZone||"unknown";
+ const measured=typeof item.measuredTemp==="number"&&Number.isFinite(item.measuredTemp)&&["product","storage"].includes(item.temperatureSource)?item.measuredTemp:null;
+ const reasons=[],critical=[];
+ if(product==="mismatch"&&item.visibleProduct?.trim())critical.push("Продукт не соответствует маркировке: на фото "+short(item.visibleProduct,80));
+ else if(product!=="match"||!item.visibleProduct?.trim())reasons.push("Соответствие продукта этикетке не подтверждено");
+ if(actualZone!=="unknown"&&zone.key&&zone.key!=="unknown"&&actualZone!==zone.key)critical.push("Фото относится к другой зоне: "+(ZONE_NAMES[actualZone]||actualZone));
+ else if(actualZone==="unknown")reasons.push("Фактическую зону подтвердите вручную");
+ if(!expected)reasons.push("Температурный режим на этикетке не распознан");
+ else if(measured===null)reasons.push("Фактическую температуру проверьте термометром");
+ else if(measured<expected.min||measured>expected.max)critical.push("Показание "+measured+" °C вне диапазона этикетки "+expected.min+"…"+expected.max+" °C");
+ const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
+ if(result.status==="critical"||critical.length)return {...extra,status:"critical",issue:[result.issue,...critical].filter(Boolean).join("; ")};
+ if(result.status==="review"||reasons.length)return {...extra,status:"review",issue:[result.issue,...reasons].filter(Boolean).join("; ")};
+ return extra;
+}

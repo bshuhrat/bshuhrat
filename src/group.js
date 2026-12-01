@@ -5,7 +5,7 @@ import { handleReportMessage } from "./reports.js";
 import { handleExchangeCommand, handleExchangeMessage, onExchangeButton } from "./exchanges.js";
 import { handleImportantMessage, onImportantButton } from "./important.js";
 import { handleChecklistCommand, handleChecklistReply, onChecklistButton } from "./checklists.js";
-import { handleLabelPhoto, onLabelAlarm } from "./labels.js";
+import { handleLabelPhoto, onLabelAlarm, handleLabelHoursCommand } from "./labels.js";
 import { handleRepairCommand, handleRepairMessage, onRepairButton } from "./repairs.js";
 import { acceptSubmission, closeTask, publishTask, registerRequest } from "./services.js";
 import { taskSummary } from "./stats.js";
@@ -40,6 +40,7 @@ const HELP_ADMIN = `
    дедлайн: <code>25.10.2026 18:00</code> или <code>25.10</code>
 /checklist_set <i>открытие 09:00 45 | пункт 1; пункт 2</i> — чек-лист и расписание
 /checklist <i>открытие</i> — опубликовать сейчас, /checklist_cancel <i>открытие</i> — отменить
+/label_hours <i>09:00 23:00</i> — часы присутствия сотрудников для будильников (или 24/7)
 /checklist_off <i>открытие</i> — выключить расписание, /checklist_on <i>открытие</i> — включить
 Пункт чек-листа: кнопка «✏️ Исправить пункт» в самом чек-листе; добавить — <code>/punkt_add Раздел | текст</code>
 /photo_topic — сделать текущую тему темой фото-исправлений (<code>/photo_topic off</code> — выключить)
@@ -121,6 +122,7 @@ async function handleCommand(ctx, msg, { cmd, args }) {
   const threadId = threadOf(msg);
   const admin = isAdmin(ctx, msg.from);
 
+  if (await handleLabelHoursCommand(ctx,msg,cmd,args,admin)) return;
   if (await handleChecklistCommand(ctx, msg, cmd, args, admin)) return;
   if (await handleRepairCommand(ctx, msg, cmd, args, admin)) return;
   if (await handleExchangeCommand(ctx, msg, cmd)) return;
