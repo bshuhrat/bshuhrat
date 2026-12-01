@@ -29,7 +29,7 @@ export function isLabelItem(run, item) {
 
 // Определяем точную зону по самому пункту, а не по общему названию раздела.
 export function labelZone(item) {
-  const text=String(item?.text || "").toLowerCase(), section=String(item?.section || "");
+  const text=String(typeof item==="string"?item:item?.text || "").toLowerCase(), section=String(item?.section || "");
   if (/на разморозке|на дефростации|зон[аеыу] разморозки|зон[аеыу] дефростации/.test(text))
     return {name:"Зона разморозки (дефростации)",kind:"defrost"};
   if (/нарезанн|расфасованн/.test(text))
@@ -132,7 +132,7 @@ export async function startLabelSession(ctx,run,index,item,call) {
   if (!created.changes) {await ctx.tg.answer(call.id,"Проверка уже запущена.",true);return;}
   const sent=await ctx.tg.send(run.chat_id,
     `🏷 <b>Проверка маркировок · ${esc(labelZone(item).name)}</b>\n${esc(item.text)}\n\n`+
-    `${mention(call.from.id,fullName(call.from))}, сфотографируйте ВСЕ продукты этой зоны: общий вид размещения и читаемые этикетки крупным планом. Подтвердите, что фото относятся к указанной зоне. Можно несколько фото или альбом. Отправьте ответом на это сообщение. Для альбома ответьте на это сообщение при отправке.\n\n`+
+    `${mention(call.from.id,fullName(call.from))}, сфотографируйте ВСЕ продукты этой зоны так, чтобы были видны читаемые этикетки и, по возможности, место размещения. Не присылайте отдельное обзорное фото без читаемых маркировок. Подтвердите, что фото относятся к указанной зоне. Можно несколько фото или альбом. Отправьте ответом на это сообщение. Для альбома ответьте на это сообщение при отправке.\n\n`+
     "До 30 фото за проверку. Дождитесь результатов по каждому фото. Сверьте распознанные названия, даты и время с этикетками. Затем нажмите «Все фото проверены — подтвердить». ИИ не видит продукты вне кадра. При ошибке нажмите «Отменить / переснять».",
     {thread:run.thread_id,replyTo:run.message_id,markup:sessionButtons(run.id,index)});
   if (!sent) {
