@@ -40,6 +40,8 @@ function loadConfig(env) {
       ...String(env.AI_MODEL || "").split(","),
       ...(env.AI_MODELS ? String(env.AI_MODELS).split(",") : DEFAULT_AI_MODELS),
     ].map((m) => m.trim()).filter(Boolean))],
+    labelHours: String(env.LABEL_HOURS || "09:00 23:00").trim(),
+    labelRemindMinutes: Math.max(1, Math.min(60, Number(env.LABEL_REMIND_MINUTES) || 15)),
     geminiKey: String(env.GEMINI_API_KEY || "").trim(),
     geminiModel: String(env.GEMINI_MODEL || "gemini-flash-latest").trim(),
     repairTopic: parseTopicLink(env.REPAIR_TOPIC),
@@ -92,12 +94,13 @@ const GROUP_COMMANDS = [
 const ADMIN_GROUP_COMMANDS = [
   ...GROUP_COMMANDS,
   ["kw_add", "Добавить слово для поломок"], ["kw_del", "Убрать слово для поломок"],
+  ["label_hours", "График работы для будильников срока годности"],
   ["checklist", "Запустить чек-лист"], ["checklist_set", "Настроить чек-лист"],
   ["checklist_cancel", "Отменить активный чек-лист"],
   ["normy_set", "Нормы для разбора отчётов"], ["tochka_set", "Точка для разбора отчётов"],
 ];
 // Меняется при изменении списков команд — тогда бот сам обновит меню после деплоя
-const COMMANDS_VERSION = "4";
+const COMMANDS_VERSION = "5";
 
 const PRIVATE_COMMANDS = [
   ["stats", "Общая статистика"], ["pending", "Работы на проверке"], ["requests", "Вопросы участников"],

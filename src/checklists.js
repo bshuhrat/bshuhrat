@@ -2,6 +2,7 @@
 // («В норме» / «Нарушение», замеры фото или числом), правка пунктов админом и напоминание после срока.
 import { ensureDefaultChecklist } from "./default-checklist.js";
 import { isChatAdmin } from "./photofix.js";
+import { isLabelItem, activeLabelSession, startLabelSession, cancelLabelSession, finishLabelSession } from "./labels.js";
 import { esc, fmtDt, fullName, localParts, mention, nowIso, parseDeadline, splitArgs, threadOf } from "./utils.js";
 
 const BATCH = 10;
@@ -135,7 +136,8 @@ function summaryLines(ctx, run, checks) {
   const items = itemsOf(run);
   const lines = [];
   const fails = checks.filter((c) => resultOf(c) === "fail");
-  const measures = checks.filter((c) => (c.note || c.photo_file_id) && resultOf(c) === "ok");
+  const labelChecks = checks.filter(c => isLabelItem(run, parseItem(items[c.item_index])) && c.note?.startsWith("ИИ:"));
+  const measures = checks.filter((c) => (c.note || c.photo_file_id) && resultOf(c) === "ok" && !labelChecks.includes(c));
   lines.push("", `✅ В норме: <b>${checks.length - fails.length}</b> · ❌ Нарушений: <b>${fails.length}</b>`);
   if (fails.length) {
     lines.push("", "<b>❌ Нарушения:</b>");
@@ -144,6 +146,10 @@ function summaryLines(ctx, run, checks) {
       lines.push(`• ${c.item_index + 1}. ${esc(shortOf(p.text))}` +
         (c.note ? ` — «${esc(shortOf(c.note, 120))}»` : "") + (c.photo_file_id ? " 📸" : ""));
     }
+  }
+  if (labelChecks.length) {
+    lines.push("", "<b>🏷 Проверка маркировок:</b>");
+    for (const c of labelChecks) lines.push(`• ${c.item_index + 1}. ${esc(shortOf(c.note, 160))}`);
   }
   if (measures.length) {
     lines.push("", "<b>🌡 Замеры:</b>");
@@ -184,7 +190,8 @@ function runText(ctx, run, checks, view = "item") {
   lines.push("");
   if (section) lines.push(`📌 <b>${esc(section.name)}</b> · пункт ${index - section.first + 1} из ${section.total}`);
   lines.push(`${labelOf(p)}<b>${index + 1}.</b> ${esc(p.text)}`);
-  if (p.measure) lines.push("<i>🌡 Нужен замер: нажмите «Внести показание» и пришлите фото или число.</i>");
+  if (isLabelItem(run, p)) lines.push("<i>🏷 Проверьте все продукты зоны вручную или отправьте фото маркировок на проверку ИИ.</i>");
+  else if (p.measure) lines.push("<i>🌡 Нужен замер: нажмите «Внести показание» и пришлите фото или число.</i>");
   const check = checked.get(index);
   if (check) {
     const tz = ctx.cfg.timezone;
@@ -211,9 +218,12 @@ function keyboard(run, checks, view = "item") {
   const total = itemsOf(run).length;
   return {
     inline_keyboard: [
-      p.measure
-        ? [btn("🌡 Внести показание", `cl:${id}:ms:${index}`, "success"), btn("❌ Не в норме", `cl:${id}:no:${index}`, "danger")]
-        : [btn("✅ В норме", `cl:${id}:ok:${index}`, "success"), btn("❌ Нарушение", `cl:${id}:no:${index}`, "danger")],
+      isLabelItem(run, p)
+        ? [btn("✅ Всё в норме", `cl:${id}:ok:${index}`, "success"), btn("❌ Нарушение", `cl:${id}:no:${index}`, "danger")]
+        : p.measure
+          ? [btn("🌡 Внести показание", `cl:${id}:ms:${index}`, "success"), btn("❌ Не в норме", `cl:${id}:no:${index}`, "danger")]
+          : [btn("✅ В норме", `cl:${id}:ok:${index}`, "success"), btn("❌ Нарушение", `cl:${id}:no:${index}`, "danger")],
+      ...(isLabelItem(run, p) ? [[btn("📸 Проверить маркировки ИИ", `cl:${id}:la:${index}`)]] : []),
       [
         btn("◀️ Назад", `cl:${id}:go:${(index - 1 + total) % total}`),
         btn("📋 Разделы", `cl:${id}:sec`),
@@ -248,6 +258,7 @@ async function render(ctx, run, view = "item") {
 async function completeIfDone(ctx, run, user) {
   const checks = await ctx.db.checklistChecks(run.id);
   if (checks.length < itemsOf(run).length) return false;
+  if (await ctx.db.one("SELECT id FROM label_sessions WHERE run_id=? AND status IN ('active','finalizing') LIMIT 1",run.id)) return false;
   if (!(await ctx.db.completeChecklistRun(run.id, user.id, fullName(user)))) return false;
   if (run.reminder_message_id) await ctx.tg.del(run.chat_id, run.reminder_message_id);
   await render(ctx, await ctx.db.getChecklistRun(run.id));
@@ -481,6 +492,34 @@ export async function onChecklistButton(ctx, call) {
     await render(ctx, { ...run, cursor: index });
     await ctx.tg.answer(call.id);
     return;
+  }
+
+  if (["la", "lf", "lc"].includes(action)) {
+    if (!isLabelItem(run, p)) {
+      await ctx.tg.answer(call.id, "Это не пункт маркировки.", true);
+      return;
+    }
+    if (action === "la") { await startLabelSession(ctx, run, index, p, call); return; }
+    if (action === "lc") { await cancelLabelSession(ctx, run, index, call); return; }
+    if (!(await finishLabelSession(ctx, run, index, p, call))) return;
+    const next = nextUnanswered(run, checksMap(await ctx.db.checklistChecks(run.id)), index);
+    if (next >= 0) await ctx.db.setChecklistCursor(run.id, next);
+    run = await ctx.db.getChecklistRun(run.id);
+    if (!(await completeIfDone(ctx, run, call.from))) await render(ctx, run);
+    return;
+  }
+  if (isLabelItem(run, p) && ["ok", "no", "ms", "ed"].includes(action)) {
+    if (await activeLabelSession(ctx, run.id, index)) {
+      await ctx.tg.answer(call.id, "Сначала завершите или отмените проверку по фото.", true);
+      return;
+    }
+    if (action === "ok") {
+      const current = (await ctx.db.checklistChecks(run.id)).find(c => c.item_index === index);
+      if (current?.result === "fail" && current.note?.startsWith("ИИ:")) {
+        await ctx.tg.answer(call.id, "Проведите повторную проверку маркировок после исправления.", true);
+        return;
+      }
+    }
   }
 
   if (action === "ok" || action === "no") {
