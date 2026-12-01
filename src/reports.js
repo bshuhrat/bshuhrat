@@ -278,7 +278,8 @@ export async function readLabelImage(ctx, fileId, system, prompt) {
   const image = { mime: bytes[0] === 0x89 ? "image/png" : "image/jpeg", b64: toBase64(bytes) };
   for (const model of contestants(ctx)) {
     try {
-      const raw = await model.run(system, prompt, image, 4096);
+      // Для этикетки не нужен длинный аналитический ответ. Остальные отчёты не меняем.
+      const raw = await model.run(system, prompt, image, 2048);
       const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
       if (start < 0 || end <= start) continue;
       const parsed = JSON.parse(raw.slice(start, end + 1));
