@@ -285,6 +285,8 @@ export async function readLabelImage(ctx, fileId, system, prompt) {
       if (Array.isArray(parsed.items) && parsed.items.length <= 30 &&
           parsed.items.every(i => i && typeof i.name === "string" &&
             typeof i.expires === "string" && typeof i.issue === "string" &&
+            typeof i.thawStart === "string" && typeof i.thawReady === "string" &&
+            ["defrost","working","both","unknown"].includes(i.labelType) &&
             ["ok", "violation", "unclear"].includes(i.state))) return parsed.items;
     } catch (e) {
       console.warn("Маркировка: модель не ответила:", model.name, String(e));

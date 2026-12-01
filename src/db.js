@@ -100,7 +100,7 @@ const SCHEMA = [
     WHERE status IN ('active','finalizing')`,
   `CREATE TABLE IF NOT EXISTS label_photos (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
-    file_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', result TEXT, lease_until TEXT,
+    file_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', result TEXT, lease_until TEXT, submitted_at TEXT,
     UNIQUE(session_id,message_id))`,
   `CREATE TABLE IF NOT EXISTS label_alarms (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, item_index INTEGER NOT NULL,
@@ -137,6 +137,7 @@ const MIGRATIONS = [
   "ALTER TABLE checklist_checks ADD COLUMN result TEXT",
   "ALTER TABLE checklist_checks ADD COLUMN note TEXT",
   "ALTER TABLE checklist_checks ADD COLUMN photo_file_id TEXT",
+  "ALTER TABLE label_photos ADD COLUMN submitted_at TEXT",
 ];
 
 let schemaReady = false;
