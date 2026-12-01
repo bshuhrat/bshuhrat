@@ -58,3 +58,19 @@ test("на линии дефростационная этикетка не по�
  assert.equal(classifyLabel(i,tz,now,4,{kind:"working"}).status,"review");
  assert.equal(classifyLabel({...i,labelType:"both"},tz,now,4,{kind:"working"}).status,"ok");
 });
+
+test("даты с реальных этикеток в формате ДД.ММ.ГГ, ЧЧ:ММ",()=>{
+ assert.equal(labelExpiry("01.12.26, 09:03",tz,now).at,"2026-12-01T06:03:00Z");
+ assert.equal(labelExpiry("02.12.26, 03:03",tz,now).at,"2026-12-02T00:03:00Z");
+ assert.equal(labelExpiry("30.11.26, 23:52",tz,now).at,"2026-11-30T20:52:00Z");
+ assert.equal(labelExpiry("02.12.26, 23:52",tz,now).at,"2026-12-02T20:52:00Z");
+});
+test("неподписанные строки не создают ложную просрочку или будильник",()=>{
+ const r=classifyLabel({...item("02.12.26, 03:03"),dateRows:["01.12.26, 09:03","02.12.26, 03:03"],unlabeledDates:true,temperature:"+2 +6"},tz,now,4,{kind:"working"});
+ assert.equal(r.status,"review");
+ assert.equal(r.expires,null);
+ assert.equal(r.dateRows.length,2);
+ const p=classifyLabel({...item("02.12.26, 23:52"),thawReady:"30.11.26, 23:52",dateRows:["30.11.26, 20:52","30.11.26, 23:52","02.12.26, 23:52"],unlabeledDates:true},tz,now);
+ assert.equal(p.status,"review");
+ assert.equal(p.thawReady,null);
+});

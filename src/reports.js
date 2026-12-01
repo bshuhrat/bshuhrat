@@ -286,6 +286,8 @@ export async function readLabelImage(ctx, fileId, system, prompt) {
           parsed.items.every(i => i && typeof i.name === "string" &&
             typeof i.expires === "string" && typeof i.issue === "string" &&
             typeof i.thawStart === "string" && typeof i.thawReady === "string" &&
+            Array.isArray(i.dateRows) && i.dateRows.length<=6 && i.dateRows.every(d=>typeof d==="string") &&
+            typeof i.unlabeledDates==="boolean" && typeof i.temperature==="string" &&
             ["defrost","working","both","unknown"].includes(i.labelType) &&
             ["ok", "violation", "unclear"].includes(i.state))) return parsed.items;
     } catch (e) {
