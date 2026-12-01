@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isLabelItem, labelExpiry, classifyLabel, labelZone } from "../src/labels.js";
+import { isLabelItem, labelExpiry, classifyLabel, labelZone, interpretLabelRows } from "../src/labels.js";
 const tz="Europe/Moscow", now=Date.parse("2026-12-02T07:00:00Z");
 const item=(expires,state="ok")=>({name:"Соус",expires,state,issue:""});
 test("только маркировки открытия",()=>{
@@ -65,12 +65,47 @@ test("даты с реальных этикеток в формате ДД.ММ.
  assert.equal(labelExpiry("30.11.26, 23:52",tz,now).at,"2026-11-30T20:52:00Z");
  assert.equal(labelExpiry("02.12.26, 23:52",tz,now).at,"2026-12-02T20:52:00Z");
 });
-test("неподписанные строки не создают ложную просрочку или будильник",()=>{
- const r=classifyLabel({...item("02.12.26, 03:03"),dateRows:["01.12.26, 09:03","02.12.26, 03:03"],unlabeledDates:true,temperature:"+2 +6"},tz,now,4,{kind:"working"});
- assert.equal(r.status,"review");
- assert.equal(r.expires,null);
- assert.equal(r.dateRows.length,2);
- const p=classifyLabel({...item("02.12.26, 23:52"),thawReady:"30.11.26, 23:52",dateRows:["30.11.26, 20:52","30.11.26, 23:52","02.12.26, 23:52"],unlabeledDates:true},tz,now);
- assert.equal(p.status,"review");
- assert.equal(p.thawReady,null);
+
+const tomato={name:"Томаты свежие Локальный",dateRows:["01.12.26, 09:03","02.12.26, 03:03"],unlabeledDates:true,temperature:"+2 +6",state:"ok",issue:""};
+const crust={name:"Корж для пиццы Репин ДТ",dateRows:["30.11.26, 20:52","30.11.26, 23:52","02.12.26, 23:52"],unlabeledDates:true,temperature:"+7 +25",state:"ok",issue:""};
+const line={kind:"working"}, defrost={kind:"defrost"};
+const ms=x=>Date.parse(labelExpiry(x,tz,now).at);
+test("томаты: две даты, реальные строки; просрочка и будильник",()=>{
+ const t=interpretLabelRows(tomato,tz,now);
+ assert.equal(t.storageStart,tomato.dateRows[0]);
+ assert.equal(t.expires,tomato.dateRows[1]);
+ assert.equal(t.labelType,"working");
+ const before=classifyLabel(tomato,tz,ms("02.12.26, 01:00"),4,line);
+ assert.equal(before.status,"soon");
+ assert.equal(before.expires,"2026-12-02T00:03:00Z");
+ assert.equal(Date.parse(before.expires)-ms("02.12.26, 01:00"),123*60000);
+ assert.equal(classifyLabel(tomato,tz,ms("02.12.26, 03:03"),4,line).status,"critical");
+ assert.equal(classifyLabel(tomato,tz,ms("02.12.26, 01:00"),4,defrost).status,"critical");
+});
+test("корж: три даты, дефростация не подменяет срок списания",()=>{
+ const p=interpretLabelRows(crust,tz,now);
+ assert.equal(p.thawStart,crust.dateRows[0]);
+ assert.equal(p.thawReady,crust.dateRows[1]);
+ assert.equal(p.expires,crust.dateRows[2]);
+ const at=ms("30.11.26, 22:00");
+ assert.equal(classifyLabel(crust,tz,at,4,line).status,"critical");
+ assert.equal(classifyLabel(crust,tz,at,4,defrost).status,"ok");
+ assert.equal(classifyLabel(crust,tz,ms("01.12.26, 00:01"),4,line,at).status,"critical");
+ assert.equal(classifyLabel(crust,tz,ms("01.12.26, 00:01"),4,line).status,"ok");
+ assert.equal(classifyLabel(crust,tz,ms("01.12.26, 00:01"),4,defrost).status,"review");
+ const soon=classifyLabel(crust,tz,ms("02.12.26, 20:00"),4,line);
+ assert.equal(soon.status,"soon");
+ assert.equal(soon.expires,"2026-12-02T20:52:00Z");
+ assert.equal(soon.thawReady,"2026-11-30T20:52:00Z");
+ assert.equal(classifyLabel(crust,tz,ms("02.12.26, 23:52"),4,line).status,"critical");
+});
+test("неполная маркировка не получает срок, порядок дат проверяется",()=>{
+ for(const bad of [{...tomato,dateRows:[tomato.dateRows[0]]},{...crust,dateRows:[crust.dateRows[0],"",crust.dateRows[2]]},{...tomato,state:"unclear"},{...crust,dateRows:[...crust.dateRows,"03.12.26, 12:00"]}]){
+   const r=classifyLabel(bad,tz,now,4,line);
+   assert.equal(r.status,"review");assert.equal(r.expires,null);
+ }
+ assert.equal(classifyLabel({...tomato,dateRows:[tomato.dateRows[1],tomato.dateRows[0]]},tz,ms("01.12.26, 01:00"),4,line).status,"critical");
+ assert.equal(classifyLabel(tomato,tz,ms("01.12.26, 09:02"),4,line).status,"critical");
+ assert.equal(classifyLabel({...crust,dateRows:[crust.dateRows[1],crust.dateRows[0],crust.dateRows[2]]},tz,ms("01.12.26, 00:01"),4,line).status,"critical");
+ assert.equal(classifyLabel({...crust,state:"violation"},tz,now,4,line).status,"critical");
 });
