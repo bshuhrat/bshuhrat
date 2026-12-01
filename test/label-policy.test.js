@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLabelHours,labelAlarmPlan,labelTemperature,checkLabelEvidence} from "../src/label-policy.js";
+import {parseLabelHours,labelAlarmPlan,labelTemperature,checkLabelEvidence,storageGuidance} from "../src/label-policy.js";
 import {evaluateLabel} from "../src/labels.js";
 const tz="Europe/Moscow", at=Date.parse("2026-12-02T07:00:00Z");
 const h=parseLabelHours("09:00 23:00");
@@ -44,4 +44,11 @@ test("temperature and evidence",()=>{
  const r=evaluateLabel({...item,measuredTemp:null,productMatch:"unknown"},tz,at,z,at,h);
  assert.equal(r.status,"review");assert.equal(r.alarm.night,true);
  assert.equal(evaluateLabel({...item,state:"unclear"},tz,at,z,at,h).alarm,null);
+});
+
+test("storage regime is derived without inventing exact equipment",()=>{
+ assert.equal(storageGuidance(labelTemperature("+2 +6")).startsWith("Охлаждаемая зона"),true);
+ assert.equal(storageGuidance(labelTemperature("+7+25")).startsWith("Зона с контролируемой температурой"),true);
+ assert.equal(storageGuidance(labelTemperature("-18")).startsWith("Место хранения с отрицательной температурой"),true);
+ assert.equal(storageGuidance(null),"");
 });

@@ -30,7 +30,13 @@ export function labelTemperature(raw){
  const m=t.match(/^([+-]?\d+(?:\.\d+)?)(?:\s*(?:…|\.\.|–|—|до|-)\s*|\s+)([+-]?\d+(?:\.\d+)?)$/i)||t.match(/^([+-]?\d+(?:\.\d+)?)\s*([+-]\d+(?:\.\d+)?)$/);
  return m&&+m[1]<=+m[2]?{min:+m[1],max:+m[2]}:null;
 }
-const ZONE_NAMES={display:"Витрина и десертница",cash_back:"Задняя линия кассы",dough:"Раскатка",topping:"Линия начинения",packing:"Упаковка",defrost:"Зона дефростации",prepared_storage:"Хранение нарезанных ингредиентов",courier_fridge:"Холодильник курьеров"};
+export const ZONE_NAMES={display:"Витрина и десертница",cash_back:"Задняя линия кассы",dough:"Раскатка",topping:"Линия начинения",packing:"Упаковка",defrost:"Зона дефростации",prepared_storage:"Хранение нарезанных ингредиентов",courier_fridge:"Холодильник курьеров"};
+export function storageGuidance(range) {
+ if(!range)return "";
+ const {min,max}=range;
+ const regime=max<0?"Место хранения с отрицательной температурой":min>=0&&max<=6?"Охлаждаемая зона": "Зона с контролируемой температурой";
+ return regime+": "+(min===max?min:min+"…"+max)+" °C. Конкретное место — по стандарту пиццерии.";
+}
 export function checkLabelEvidence(result,item,zone){
  const expected=labelTemperature(item.temperature),product=item.productMatch||"unknown",actualZone=item.observedZone||"unknown";
  const measured=typeof item.measuredTemp==="number"&&Number.isFinite(item.measuredTemp)&&["product","storage"].includes(item.temperatureSource)?item.measuredTemp:null;
@@ -42,7 +48,7 @@ export function checkLabelEvidence(result,item,zone){
  if(!expected)reasons.push("Температурный режим на этикетке не распознан");
  else if(measured===null)reasons.push("Фактическую температуру проверьте термометром");
  else if(measured<expected.min||measured>expected.max)critical.push("Показание "+measured+" °C вне диапазона этикетки "+expected.min+"…"+expected.max+" °C");
- const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
+ const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
  if(result.status==="critical"||critical.length)return {...extra,status:"critical",issue:[result.issue,...critical].filter(Boolean).join("; ")};
  if(result.status==="review"||reasons.length)return {...extra,status:"review",issue:[result.issue,...reasons].filter(Boolean).join("; ")};
  return extra;
