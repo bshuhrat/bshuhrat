@@ -272,6 +272,27 @@ function contestants(ctx) {
   return list;
 }
 
+// Используем уже настроенные модели для чтения маркировок, без отдельного API-ключа.
+export async function readLabelImage(ctx, fileId, system, prompt) {
+  const bytes = await ctx.tg.download(fileId);
+  const image = { mime: bytes[0] === 0x89 ? "image/png" : "image/jpeg", b64: toBase64(bytes) };
+  for (const model of contestants(ctx)) {
+    try {
+      const raw = await model.run(system, prompt, image, 4096);
+      const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
+      if (start < 0 || end <= start) continue;
+      const parsed = JSON.parse(raw.slice(start, end + 1));
+      if (Array.isArray(parsed.items) && parsed.items.length <= 30 &&
+          parsed.items.every(i => i && typeof i.name === "string" &&
+            typeof i.expires === "string" && typeof i.issue === "string" &&
+            ["ok", "violation", "unclear"].includes(i.state))) return parsed.items;
+    } catch (e) {
+      console.warn("Маркировка: модель не ответила:", model.name, String(e));
+    }
+  }
+  throw new Error("Нет корректного ответа ИИ");
+}
+
 const JUDGE_PROMPT = `Ты проверяешь разборы операционного отчёта пиццерии Додо. Перед тобой изображение отчёта и несколько разборов, помеченных буквами.
 Выбери ОДИН лучший разбор по правилам:
 1) Числа нужной точки совпадают с отчётом на изображении (это главное: разбор с неверными числами — плохой).

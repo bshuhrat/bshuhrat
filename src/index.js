@@ -40,6 +40,8 @@ function loadConfig(env) {
       ...String(env.AI_MODEL || "").split(","),
       ...(env.AI_MODELS ? String(env.AI_MODELS).split(",") : DEFAULT_AI_MODELS),
     ].map((m) => m.trim()).filter(Boolean))],
+    labelWarnHours: Math.max(0.25, Math.min(24, Number(env.LABEL_WARN_HOURS) || 4)),
+    labelRemindMinutes: Math.max(1, Math.min(60, Number(env.LABEL_REMIND_MINUTES) || 15)),
     geminiKey: String(env.GEMINI_API_KEY || "").trim(),
     geminiModel: String(env.GEMINI_MODEL || "gemini-flash-latest").trim(),
     repairTopic: parseTopicLink(env.REPAIR_TOPIC),

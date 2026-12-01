@@ -5,6 +5,7 @@ import { handleReportMessage } from "./reports.js";
 import { handleExchangeCommand, handleExchangeMessage, onExchangeButton } from "./exchanges.js";
 import { handleImportantMessage, onImportantButton } from "./important.js";
 import { handleChecklistCommand, handleChecklistReply, onChecklistButton } from "./checklists.js";
+import { handleLabelPhoto, onLabelAlarm } from "./labels.js";
 import { handleRepairCommand, handleRepairMessage, onRepairButton } from "./repairs.js";
 import { acceptSubmission, closeTask, publishTask, registerRequest } from "./services.js";
 import { taskSummary } from "./stats.js";
@@ -84,6 +85,7 @@ export async function handleGroupMessage(ctx, msg) {
   await db.touchMember(chatId, user.id, user.username, fullName(user));
 
   // Ответ на запрос чек-листа: замер, комментарий к нарушению, новый текст пункта
+  if (await handleLabelPhoto(ctx, msg)) return;
   if (await handleChecklistReply(ctx, msg)) return;
   // Админ ответил на альбом с исправлением словом «вернуть»
   if (await handleAdminReturn(ctx, msg)) return;
@@ -324,6 +326,8 @@ export async function handleGroupCallback(ctx, call) {
   const [kind, id] = call.data.split(":");
   if (kind === "cl") {
     await onChecklistButton(ctx, call);
+  } else if (kind === "lal") {
+    await onLabelAlarm(ctx, call);
   } else if (kind === "im") {
     await onImportantButton(ctx, call);
   } else if (kind === "ex") {

@@ -90,6 +90,24 @@ const SCHEMA = [
     chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, run_id INTEGER NOT NULL,
     item_index INTEGER NOT NULL, kind TEXT NOT NULL, user_id INTEGER, created_at TEXT NOT NULL,
     PRIMARY KEY (chat_id, message_id))`,
+  // Проверка маркировки: отдельная сессия на пункт, очередь фото и долговечные будильники.
+  `CREATE TABLE IF NOT EXISTS label_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, item_index INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    user_name TEXT NOT NULL, prompt_id INTEGER, status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS label_active_item ON label_sessions(run_id,item_index)
+    WHERE status IN ('active','finalizing')`,
+  `CREATE TABLE IF NOT EXISTS label_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+    file_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', result TEXT, lease_until TEXT,
+    UNIQUE(session_id,message_id))`,
+  `CREATE TABLE IF NOT EXISTS label_alarms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, item_index INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL, product TEXT NOT NULL, zone TEXT NOT NULL,
+    expires_at TEXT NOT NULL, remind_at TEXT NOT NULL, warned INTEGER NOT NULL DEFAULT 0,
+    expired INTEGER NOT NULL DEFAULT 0, closed_at TEXT, closed_by INTEGER, resolution TEXT,
+    UNIQUE(run_id,item_index,product,expires_at))`,
   // Очередь разбора отчётов ИИ
   `CREATE TABLE IF NOT EXISTS report_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
