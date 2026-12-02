@@ -40,12 +40,13 @@ export function storageGuidance(range) {
 // Только подтверждённые управляющим правила конкретной зоны.
 export const LABEL_ZONE_RULES={
  display:{products:["десерты","напитки","салаты","чикен роллы","другие продукты"],dateCounts:[2,3],temperature:{min:2,max:6},openList:true},
- cash_back:{products:["соусы","сиропы","кофе","корица"],dateCounts:[2],temperature:{min:2,max:27},openList:false}
+ cash_back:{products:["соусы","сиропы","кофе","корица"],dateCounts:[2],temperature:{min:2,max:27},openList:false},
+ topping:{products:["мясные ингредиенты","курица","колбасные изделия","сыры","овощи","грибы","соусы","морепродукты","другие ингредиенты"],dateCounts:[2,3],temperature:{min:2,max:6},openList:true,recordThaw:true}
 };
 export function labelZonePrompt(zone){
  const rule=LABEL_ZONE_RULES[zone.key];
  if(!rule)return "";
- return "Зона: "+zone.name+". Подтверждённые продукты: "+rule.products.join(", ")+(rule.openList?". Это не закрытый список.":". Другие продукты требуют ручного подтверждения, не угадывай категорию.")+" Допустимо число дат: "+rule.dateCounts.join(" или ")+". Температура зоны +"+rule.temperature.min+"…+"+rule.temperature.max+" °C. Не подставляй этот диапазон вместо текста этикетки или показаний термометра; считывай только то, что видно. Не угадывай содержимое и не считай перечисленные продукты посторонними.";
+ return "Зона: "+zone.name+". Подтверждённые продукты: "+rule.products.join(", ")+(rule.openList?". Это не закрытый список.":". Другие продукты требуют ручного подтверждения, не угадывай категорию.")+" Допустимо число дат: "+rule.dateCounts.join(" или ")+". Температура зоны +"+rule.temperature.min+"…+"+rule.temperature.max+" °C. Не подставляй этот диапазон вместо текста этикетки или показаний термометра; считывай только то, что видно. Не угадывай содержимое и не считай перечисленные продукты посторонними."+(rule.recordThaw?" Три даты: начало дефростации, окончание дефростации, окончание срока годности. Считай все строки буквально; физическую готовность по маркировке не определяй.":"");
 }
 // Опознаём только явно названные категории; неизвестный ассортимент не объявляем нарушением автоматически.
 export function cashBackProductKnown(name){
