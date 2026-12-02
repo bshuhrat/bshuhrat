@@ -109,6 +109,12 @@ const SCHEMA = [
     expired INTEGER NOT NULL DEFAULT 0, closed_at TEXT, closed_by INTEGER, resolution TEXT,
     night_risk INTEGER NOT NULL DEFAULT 0, reopen_at TEXT, close_at TEXT, reopen_warned INTEGER NOT NULL DEFAULT 0,
     UNIQUE(run_id,item_index,product,expires_at))`,
+  // Независимое уведомление о времени окончания дефростации.
+  `CREATE TABLE IF NOT EXISTS label_thaw_alarms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+    product TEXT NOT NULL, zone TEXT NOT NULL, ready_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+    sent_at TEXT, lease_until TEXT, UNIQUE(chat_id,thread_id,product,ready_at,expires_at))`,
+  `CREATE INDEX IF NOT EXISTS label_thaw_due ON label_thaw_alarms(sent_at,ready_at)`,
   // Очередь разбора отчётов ИИ
   `CREATE TABLE IF NOT EXISTS report_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,

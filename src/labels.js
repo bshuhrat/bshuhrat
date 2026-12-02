@@ -215,7 +215,8 @@ export function evaluateLabel(item,tz,now,zone,observed,hours,leadMinutes=15) {
   const record=LABEL_ZONE_RULES[zone.key]?.recordThaw && base.dateRows?.length===3;
   const start=Date.parse(base.thawStart), ready=Date.parse(base.thawReady), expires=Date.parse(base.expires);
   const thawStatus=record ? (item.state!=="ok" || ![start,ready,expires].every(Number.isFinite) || !(start<ready&&ready<expires) || start>observed || base.inferred ? "unknown" : ready>observed?"pending":"completed") : null;
-  return {...evidence,status:evidence.status==="ok"&&alarm?"soon":evidence.status,alarm,thawStatus};
+  const thawNotice=LABEL_ZONE_RULES[zone.key]?.notifyThaw&&thawStatus==="pending"&&evidence.status!=="critical"&&expires>now ? {readyAt:base.thawReady,expiresAt:base.expires}:null;
+  return {...evidence,status:evidence.status==="ok"&&alarm?"soon":evidence.status,alarm,thawStatus,thawNotice};
 }
 
 // Самостоятельная проверка не изменяет чек-лист открытия.
@@ -332,14 +333,15 @@ export function displayLabel(r,tz,now=Date.now()) {
     lines.push("Раскатка: "+(r.sauceWorkingExpires?esc(fmtDt(r.sauceWorkingExpires,tz)):"не подтверждено"));
     for(const warning of r.sauceWarnings||[])lines.push("⚠️ "+esc(warning));
   }
-  if(r.thawStatus==="completed") lines.push("✅ Дефростация завершена по маркировке");
+  if(r.thawStatus==="pending"&&r.thawNotice) lines.push("🔵 Дефростация до: "+esc(fmtDt(r.thawNotice.readyAt,tz)));
+  if(r.thawStatus==="completed") lines.push("✅ Дефростация завершена по маркировке"+(r.zoneDateCounts?.length===1&&r.zoneDateCounts[0]===3?". Проверить готовность.":""));
   else if(r.thawStatus==="unknown") lines.push("Проверить дефростацию");
   if(deadline&&!r.sauce) lines.push("Годен до: "+deadline+(r.inferred?" (сверить год)":""));
   if(r.expectedTemp) lines.push("Хранить: "+r.expectedTemp.min+(r.expectedTemp.min===r.expectedTemp.max?"":"…"+r.expectedTemp.max)+" °C");
   else if(r.zoneTemp) lines.push("Норма зоны: +"+r.zoneTemp.min+"…+"+r.zoneTemp.max+" °C");
   if(r.status==="review"){
     const missing=[];
-    if(!r.expires || (r.zoneDateCounts&&!r.zoneDateCounts.includes(r.dateRows?.length))) missing.push(r.zoneDateCounts?.length===1?"маркировку (2 даты)":"даты");
+    if(!r.expires || (r.zoneDateCounts&&!r.zoneDateCounts.includes(r.dateRows?.length))) missing.push(r.zoneDateCounts?.length===1?"маркировку ("+r.zoneDateCounts[0]+" даты)":"даты");
     if(r.productMatch!=="match") missing.push("продукт");
     if(r.zoneProductUnknown) missing.push("ассортимент зоны");
     if(r.fefoManual) missing.push("FEFO");
@@ -361,7 +363,7 @@ export function doughFefoPriority(results,tz,now=Date.now(),zoneKey="dough") {
   const groups=new Map();
   for(const r of results){
     const size=String(r.name||"").match(/(?:^|[^\d])(20|25|30|35)\s*(?:см|cm)(?![\p{L}\d])/iu);
-    if((zoneKey==="dough"&&!size)||(zoneKey==="packing"&&(r.zoneProductUnknown||r.dateRows?.length!==2||r.productMatch!=="match"))||!r.expires||!Number.isFinite(Date.parse(r.expires))||Date.parse(r.expires)<=now||r.inferred||r.status==="critical")continue;
+    if((zoneKey==="dough"&&!size)||(zoneKey==="packing"&&(r.zoneProductUnknown||r.dateRows?.length!==2||r.productMatch!=="match"))||(zoneKey==="defrost"&&(r.dateRows?.length!==3||r.productMatch!=="match"||!["pending","completed"].includes(r.thawStatus)))||!r.expires||!Number.isFinite(Date.parse(r.expires))||Date.parse(r.expires)<=now||r.inferred||r.status==="critical")continue;
     const key=String(r.name).toLowerCase().replace(/\s+/g," ").trim();
     if(!groups.has(key))groups.set(key,[]);
     groups.get(key).push(r);
@@ -423,10 +425,12 @@ export async function finishLabelSession(ctx,run,index,item,call) {
       soon=results.filter(r=>r.alarm);
     const zone=short(zoneInfo.name,100);
     const priority=LABEL_ZONE_RULES[zoneInfo.key]?.fefo?doughFefoPriority(results,tz,now,zoneInfo.key):[];
+    const thawNotices=results.filter(r=>r.thawNotice);
     const status=critical.length||review.length?"fail":"ok";
     const thawed=results.filter(r=>r.thawStatus==="completed").length;
     const note=`ИИ: ${zone} · 🔴 ${critical.length} · 🟠 ${review.length} · 🟡 ${soon.length} · фото ${photos.length}`+
       (thawed?` · Дефростация по маркировке завершена: ${thawed}`:"")+
+      (thawNotices.length?` · Уведомления дефростации: ${thawNotices.length}`:"")+
       (critical.length?" · "+critical.map(r=>r.name+": "+r.issue).join("; ").slice(0,180):"")+
       (review.length?" · требуется ручная проверка":"")+
       (priority.length?" · FEFO: "+priority.map(r=>r.name+" сначала "+fmtDt(r.first,tz)).join("; ").slice(0,300):"");
@@ -442,12 +446,19 @@ export async function finishLabelSession(ctx,run,index,item,call) {
         SELECT ?,?,?,?,json_extract(value,'$.product'),?,json_extract(value,'$.expires'),json_extract(value,'$.remind'),json_extract(value,'$.night'),json_extract(value,'$.reopen'),json_extract(value,'$.close') FROM json_each(?)`)
         .bind(run.id,index,run.chat_id,run.thread_id,zone,JSON.stringify(alarms)));
     }
+    if(thawNotices.length){
+      const notices=thawNotices.map(r=>({product:r.name,ready:r.thawNotice.readyAt,expires:r.thawNotice.expiresAt}));
+      stmts.push(d1.prepare(`INSERT OR IGNORE INTO label_thaw_alarms(chat_id,thread_id,product,zone,ready_at,expires_at)
+        SELECT ?,?,json_extract(value,'$.product'),?,json_extract(value,'$.ready'),json_extract(value,'$.expires') FROM json_each(?)`)
+        .bind(run.chat_id,run.thread_id,zone,JSON.stringify(notices)));
+    }
     stmts.push(d1.prepare("UPDATE label_sessions SET status='done' WHERE id=? AND status='finalizing'").bind(session.id));
     if(run.kind==="label_standalone") stmts.push(d1.prepare("UPDATE checklist_runs SET status='done', completed_at=?,completed_by_id=?,completed_by_name=? WHERE id=? AND status='open'").bind(nowIso(),call.from.id,fullName(call.from),run.id));
     await d1.batch(stmts);
     const text=`🏷 <b>${esc(zone)}</b> · готово\n🔴 ${critical.length} · 🟠 ${review.length} · ⏰ ${soon.length} (ночь: ${soon.filter(r=>r.alarm.night).length})`+
       (critical.length?"\nНарушения устранить.":"")+(review.length?"\nСверить маркировки.":"")+
-      (priority.length?"\nFEFO — сначала:\n"+priority.map(r=>esc(r.name)+" · "+esc(fmtDt(r.first,tz))).join("\n"):"");
+      (thawNotices.length?"\n🔵 Уведомления об окончании дефростации: "+thawNotices.length:"")+
+      (priority.length?(zoneInfo.key==="defrost"?"\nFEFO — ближайший срок (использовать после готовности):\n":"\nFEFO — сначала:\n")+priority.map(r=>esc(r.name)+" · "+esc(fmtDt(r.first,tz))).join("\n"):"");
     if(session.prompt_id) await ctx.tg.edit(run.chat_id,session.prompt_id,text);
     await ctx.tg.answer(call.id,"Результаты сохранены.");
     return true;
@@ -459,6 +470,25 @@ export async function finishLabelSession(ctx,run,index,item,call) {
   }
 }
 
+// Независимый будильник готовности, не списание. Просроченное не объявляем готовым.
+export async function checkThawAlarms(ctx,now=nowIso()){
+  const tz=labelTimezone(ctx);
+  const due=await ctx.db.all(`SELECT * FROM label_thaw_alarms AS t WHERE sent_at IS NULL
+    AND ready_at<=? AND expires_at>? AND (lease_until IS NULL OR lease_until<=?)
+    AND NOT EXISTS (SELECT 1 FROM label_alarms AS a WHERE a.chat_id=t.chat_id AND a.thread_id=t.thread_id
+      AND a.product=t.product AND a.expires_at=t.expires_at AND a.closed_at IS NOT NULL)
+    ORDER BY ready_at LIMIT 20`,now,now,now);
+  for(const a of due){
+    const lease=iso(Date.parse(now)+120000);
+    const claim=await ctx.db.run("UPDATE label_thaw_alarms SET lease_until=? WHERE id=? AND sent_at IS NULL AND (lease_until IS NULL OR lease_until<=?)",lease,a.id,now);
+    if(!claim.changes)continue;
+    try{
+      const sent=await ctx.tg.send(a.chat_id,"🔵 <b>Время дефростации завершилось</b>\nПродукт: <b>"+esc(a.product)+"</b>\nЗона: "+esc(a.zone)+"\nОкончание: "+esc(fmtDt(a.ready_at,tz))+"\nГоден до: "+esc(fmtDt(a.expires_at,tz))+"\nПроверить фактическую готовность и размещение.",{thread:a.thread_id});
+      if(sent)await ctx.db.run("UPDATE label_thaw_alarms SET sent_at=?,lease_until=NULL WHERE id=? AND lease_until=?",now,a.id,lease);
+      else await ctx.db.run("UPDATE label_thaw_alarms SET lease_until=NULL WHERE id=? AND lease_until=?",a.id,lease);
+    }catch(e){console.error("Будильник дефростации",e);}
+  }
+}
 export async function checkLabelAlarms(ctx) {
   const now=nowIso(),tz=labelTimezone(ctx);
   const alarms=await ctx.db.all(`SELECT * FROM label_alarms WHERE closed_at IS NULL
