@@ -10,9 +10,9 @@ test("просрочка приоритетнее неизвестных дан�
  assert.equal(r.status,"critical");
  assert.equal(r.alarm,null);
  const msg=displayLabel(r,tz,now);
- assert.equal(msg.includes("просрочено. Списать."),true);
+ assert.equal(msg.includes("СРОЧНО СПИСАТЬ"),true);
  assert.equal(msg.includes("будильник"),false);
- assert.equal(msg.split("\n").length,2);
+ assert.equal(msg.split("\n").length,3);
 });
 test("до истечения сохраняется ночной риск даже при ручной проверке",()=>{
  const now=Date.parse("2026-12-01T22:38:00Z");

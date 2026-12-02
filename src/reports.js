@@ -273,17 +273,40 @@ function contestants(ctx) {
 }
 
 // Используем уже настроенные модели для чтения маркировок, без отдельного API-ключа.
-export async function readLabelImage(ctx, fileId, system, prompt) {
-  const bytes = await ctx.tg.download(fileId);
-  const image = { mime: bytes[0] === 0x89 ? "image/png" : "image/jpeg", b64: toBase64(bytes) };
-  for (const model of contestants(ctx)) {
-    try {
-      // Для этикетки не нужен длинный аналитический ответ. Остальные отчёты не меняем.
-      const raw = await model.run(system, prompt, image, 2048);
-      const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
-      if (start < 0 || end <= start) continue;
-      const parsed = JSON.parse(raw.slice(start, end + 1));
-      if (Array.isArray(parsed.items) && parsed.items.length <= 30 &&
+// Два независимых чтения параллельно; сравниваем даты и количество этикеток.
+export function labelReadKey(i) {
+ const date=x=>String(x||"").trim().replace(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/,"$3.$2.$1 $4:$5").replace(/\b(\d{2})\.(\d{2})\.(\d{2})(?=,?\s)/g,"$1.$2.20$3").replace(/,\s*/g," ").replace(/\s+/g," ");
+ const name=String(i.name||"").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
+ return JSON.stringify([name,i.state,i.unlabeledDates,(i.dateRows||[]).map(date),date(i.expires),date(i.thawStart),date(i.thawReady)]);
+}
+export function reconcileLabelReads(a,b) {
+ if(!a?.length||!b?.length||a.length!==b.length)return null;
+ const right=[...b],out=[];
+ for(const x of a){
+  const pos=right.findIndex(y=>labelReadKey(x)===labelReadKey(y));if(pos<0)return null;
+  const y=right.splice(pos,1)[0],r={...x};
+  if(x.temperature!==y.temperature)r.temperature="";
+  if(x.productMatch!==y.productMatch||x.visibleProduct!==y.visibleProduct){r.productMatch="unknown";r.visibleProduct="";}
+  if(x.observedZone!==y.observedZone)r.observedZone="unknown";
+  if(x.measuredTemp!==y.measuredTemp||x.temperatureSource!==y.temperatureSource){r.measuredTemp=null;r.temperatureSource="unknown";}
+  if(x.labelType!==y.labelType)r.labelType="unknown";
+  out.push(r);
+ }
+ return out;
+}
+function uncertainRead(items) {
+ return (items?.length?items:[{name:"Фото"}]).map(i=>({...i,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",expires:"",thawStart:"",thawReady:"",dateRows:[],unlabeledDates:true}));
+}
+export async function readLabelImage(ctx,fileId,system,prompt) {
+ const bytes=await ctx.tg.download(fileId);
+ const image={mime:bytes[0]===0x89?"image/png":"image/jpeg",b64:toBase64(bytes)};
+ const models=contestants(ctx).slice(0,3);
+ async function read(model){
+  try{
+   const raw=await model.run(system,prompt,image,2048);
+   const start=raw.indexOf("{"),end=raw.lastIndexOf("}");if(start<0||end<=start)return null;
+   const parsed=JSON.parse(raw.slice(start,end+1));
+   if(Array.isArray(parsed.items) && parsed.items.length <= 30 &&
           parsed.items.every(i => i && typeof i.name === "string" &&
             typeof i.expires === "string" && typeof i.issue === "string" &&
             typeof i.thawStart === "string" && typeof i.thawReady === "string" &&
@@ -294,12 +317,18 @@ export async function readLabelImage(ctx, fileId, system, prompt) {
             (i.measuredTemp===null || (typeof i.measuredTemp==="number" && Number.isFinite(i.measuredTemp))) &&
             ["product","storage","unknown"].includes(i.temperatureSource) &&
             ["defrost","working","both","unknown"].includes(i.labelType) &&
-            ["ok", "violation", "unclear"].includes(i.state))) return parsed.items;
-    } catch (e) {
-      console.warn("Маркировка: модель не ответила:", model.name, String(e));
-    }
-  }
-  throw new Error("Нет корректного ответа ИИ");
+            ["ok", "violation", "unclear"].includes(i.state)))return parsed.items;
+  }catch(e){console.warn("Маркировка:",model.name,String(e));}
+  return null;
+ }
+ async function bounded(model){
+  let timer;try{return await Promise.race([read(model),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),14000);})]);}finally{clearTimeout(timer);}
+ }
+ const reads=await Promise.all(models.slice(0,2).map(bounded));
+ if(reads.length===2){const agreed=reconcileLabelReads(reads[0],reads[1]);if(agreed)return agreed;}
+ if(models.length>2){const third=await bounded(models[2]);for(const r of reads){const agreed=reconcileLabelReads(r,third);if(agreed)return agreed;}reads.push(third);}
+ // При расхождении или единственном ответе не выдаём неподтверждённое списание.
+ return uncertainRead(reads.find(x=>x?.length));
 }
 
 const JUDGE_PROMPT = `Ты проверяешь разборы операционного отчёта пиццерии Додо. Перед тобой изображение отчёта и несколько разборов, помеченных буквами.
