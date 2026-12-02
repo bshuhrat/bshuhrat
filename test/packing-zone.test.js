@@ -1,0 +1,38 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {LABEL_ZONE_RULES,parseLabelHours,labelZonePrompt,packingProductKnown} from "../src/label-policy.js";
+import {evaluateLabel,doughFefoPriority,displayLabel} from "../src/labels.js";
+const tz="Europe/Moscow",now=Date.parse("2026-12-02T07:00:00Z"),hours=parseLabelHours("09:00 23:00"),zone={kind:"working",key:"packing",name:"Упаковка"};
+const item={name:"Соус чесночный",dateRows:["02.12.26, 09:00","02.12.26, 18:00"],unlabeledDates:true,state:"ok",issue:"",temperature:"+2 +27",visibleProduct:"Соус чесночный",productMatch:"match",observedZone:"packing",measuredTemp:20,temperatureSource:"storage"};
+const run=(patch={})=>evaluateLabel({...item,...patch},tz,now,zone,now,hours);
+test("упаковка: температурные границы, маркировки и ассортимент",()=>{
+ assert.equal(LABEL_ZONE_RULES.packing.temperature.max,27);
+ assert.equal(run().fefoManual,true);
+ assert.equal(run().status,"review");
+ assert.equal(run({measuredTemp:2}).status,"review");
+ assert.equal(run({measuredTemp:27}).status,"review");
+ assert.equal(run({measuredTemp:1.9}).status,"critical");
+ assert.equal(run({measuredTemp:27.1}).status,"critical");
+ assert.equal(run({temperature:"+2 +6",measuredTemp:20}).status,"critical");
+ assert.equal(run({measuredTemp:null}).status,"review");
+ assert.equal(run({dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}).status,"critical");
+ assert.equal(run({dateRows:["02.12.26, 06:00","02.12.26, 09:00","02.12.26, 18:00"]}).status,"review");
+ assert.equal(run({dateRows:["02.12.26, 09:00","03.12.26, 03:00"]}).alarm.night,true);
+ assert.equal(packingProductKnown("Орeгано"),false);
+ assert.equal(packingProductKnown("Орегано"),true);
+ assert.equal(run({name:"Орегано",visibleProduct:"Орегано"}).zoneProductUnknown,false);
+ assert.equal(run({name:"Неизвестный продукт",visibleProduct:"Неизвестный продукт"}).zoneProductUnknown,true);
+ assert.equal(labelZonePrompt(zone).includes("Пицца-соус имеет"),false);
+ assert.equal(labelZonePrompt(zone).includes("Две даты"),true);
+ assert.equal(run({name:"Пицца-соус",visibleProduct:"Пицца-соус"}).fefoManual,true);
+});
+test("упаковка: приоритет FEFO только для одинаковых подтверждённых продуктов",()=>{
+ const a=run(),b=run({dateRows:["02.12.26, 09:00","02.12.26, 15:00"]});
+ const c=run({name:"Соус сырный",visibleProduct:"Соус сырный"});
+ assert.equal(doughFefoPriority([a,b,c],tz,now,"packing").length,1);
+ assert.equal(doughFefoPriority([a,b,c],tz,now,"packing")[0].first,b.expires);
+ assert.equal(doughFefoPriority([a,c],tz,now,"packing").length,0);
+ assert.equal(doughFefoPriority([a,{...b,productMatch:"unknown"}],tz,now,"packing").length,0);
+ assert.equal(doughFefoPriority([a,{...b,dateRows:["x","y","z"]}],tz,now,"packing").length,0);
+ assert.equal(displayLabel(a,tz,now).includes("FEFO"),true);
+});

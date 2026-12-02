@@ -357,11 +357,11 @@ export function displayLabel(r,tz,now=Date.now()) {
 }
 
 // Список приоритетов FEFO, не доказательство фактического порядка использования.
-export function doughFefoPriority(results,tz,now=Date.now()) {
+export function doughFefoPriority(results,tz,now=Date.now(),zoneKey="dough") {
   const groups=new Map();
   for(const r of results){
     const size=String(r.name||"").match(/(?:^|[^\d])(20|25|30|35)\s*(?:см|cm)(?![\p{L}\d])/iu);
-    if(!size||!r.expires||!Number.isFinite(Date.parse(r.expires))||Date.parse(r.expires)<=now||r.inferred||r.status==="critical")continue;
+    if((zoneKey==="dough"&&!size)||(zoneKey==="packing"&&(r.zoneProductUnknown||r.dateRows?.length!==2||r.productMatch!=="match"))||!r.expires||!Number.isFinite(Date.parse(r.expires))||Date.parse(r.expires)<=now||r.inferred||r.status==="critical")continue;
     const key=String(r.name).toLowerCase().replace(/\s+/g," ").trim();
     if(!groups.has(key))groups.set(key,[]);
     groups.get(key).push(r);
@@ -422,7 +422,7 @@ export async function finishLabelSession(ctx,run,index,item,call) {
     const critical=results.filter(r=>r.status==="critical"), review=results.filter(r=>r.status==="review"),
       soon=results.filter(r=>r.alarm);
     const zone=short(zoneInfo.name,100);
-    const priority=zoneInfo.key==="dough"?doughFefoPriority(results,tz,now):[];
+    const priority=LABEL_ZONE_RULES[zoneInfo.key]?.fefo?doughFefoPriority(results,tz,now,zoneInfo.key):[];
     const status=critical.length||review.length?"fail":"ok";
     const thawed=results.filter(r=>r.thawStatus==="completed").length;
     const note=`ИИ: ${zone} · 🔴 ${critical.length} · 🟠 ${review.length} · 🟡 ${soon.length} · фото ${photos.length}`+
