@@ -1,0 +1,31 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {labelZonePrompt,LABEL_ZONE_RULES,parseLabelHours} from "../src/label-policy.js";
+import {evaluateLabel} from "../src/labels.js";
+const tz="Europe/Moscow",now=Date.parse("2026-12-02T07:00:00Z"),hours=parseLabelHours("09:00 23:00"),zone={kind:"working",key:"display",name:"Витрина и десертница"};
+const item={name:"Чикен ролл",dateRows:["02.12.26, 09:00","02.12.26, 18:00"],unlabeledDates:true,state:"ok",issue:"",temperature:"+2 +6",visibleProduct:"Чикен ролл",productMatch:"match",observedZone:"display",measuredTemp:4,temperatureSource:"storage"};
+const run=(patch={},z=zone)=>evaluateLabel({...item,...patch},tz,now,z,now,hours);
+test("витрина: подтверждённый диапазон включительно",()=>{
+ assert.equal(LABEL_ZONE_RULES.display.temperature.min,2);
+ assert.equal(LABEL_ZONE_RULES.display.temperature.max,6);
+ assert.equal(run({measuredTemp:2}).status,"soon");
+ assert.equal(run({measuredTemp:6}).status,"soon");
+ assert.equal(run({measuredTemp:1.9}).status,"critical");
+ assert.equal(run({measuredTemp:6.1}).status,"critical");
+ assert.equal(run({temperature:"+1 +8",measuredTemp:7}).status,"critical");
+ assert.equal(run({temperature:"+7 +25",measuredTemp:null}).status,"critical");
+ assert.equal(run({temperature:"+3 +5",measuredTemp:6}).status,"critical");
+ assert.equal(run({measuredTemp:null}).status,"review");
+ assert.equal(run({measuredTemp:null}).alarm.night,false);
+});
+test("витрина: продукты, даты и независимость зон",()=>{
+ for(const name of ["Салат","Чикен ролл","Десерт","Напиток","Другой продукт"])assert.equal(run({name,visibleProduct:name}).status,"soon");
+ assert.equal(run({dateRows:["02.12.26, 08:00","02.12.26, 09:00","02.12.26, 18:00"]}).status,"soon");
+ assert.equal(run({dateRows:["02.12.26, 08:00","02.12.26, 12:00","02.12.26, 18:00"]}).status,"critical");
+ assert.equal(run({dateRows:["02.12.26, 09:00"]}).status,"review");
+ assert.equal(run({dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}).status,"critical");
+ assert.equal(run({dateRows:["02.12.26, 09:00","03.12.26, 03:00"]}).alarm.night,true);
+ assert.equal(run({temperature:"+7 +25",measuredTemp:10,observedZone:"topping"},{kind:"working",key:"topping"}).status,"soon");
+ assert.equal(labelZonePrompt({key:"topping"}),"");
+ assert.equal(labelZonePrompt(zone).includes("чикен роллы"),true);
+});

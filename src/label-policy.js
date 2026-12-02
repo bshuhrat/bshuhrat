@@ -37,6 +37,15 @@ export function storageGuidance(range) {
  const regime=max<0?"Место хранения с отрицательной температурой":min>=0&&max<=6?"Охлаждаемая зона": "Зона с контролируемой температурой";
  return regime+": "+(min===max?min:min+"…"+max)+" °C. Конкретное место — по стандарту пиццерии.";
 }
+// Только подтверждённые управляющим правила конкретной зоны.
+export const LABEL_ZONE_RULES={
+ display:{products:["десерты","напитки","салаты","чикен роллы","другие продукты"],dateCounts:[2,3],temperature:{min:2,max:6}}
+};
+export function labelZonePrompt(zone){
+ const rule=LABEL_ZONE_RULES[zone.key];
+ if(!rule)return "";
+ return "Зона: "+zone.name+". Здесь могут храниться "+rule.products.join(", ")+". Это не закрытый список. Допустимы этикетки с "+rule.dateCounts.join(" или ")+" датами. Температура зоны +"+rule.temperature.min+"…+"+rule.temperature.max+" °C. Не подставляй этот диапазон вместо текста этикетки или показаний термометра; считывай только то, что видно. Не угадывай содержимое. Не считай напитки, салаты и чикен роллы посторонними только из-за названия зоны.";
+}
 export function checkLabelEvidence(result,item,zone){
  const expected=labelTemperature(item.temperature),product=item.productMatch||"unknown",actualZone=item.observedZone||"unknown";
  const measured=typeof item.measuredTemp==="number"&&Number.isFinite(item.measuredTemp)&&["product","storage"].includes(item.temperatureSource)?item.measuredTemp:null;
@@ -48,7 +57,17 @@ export function checkLabelEvidence(result,item,zone){
  if(!expected)reasons.push("Температурный режим на этикетке не распознан");
  else if(measured===null)reasons.push("Фактическую температуру проверьте термометром");
  else if(measured<expected.min||measured>expected.max)critical.push("Показание "+measured+" °C вне диапазона этикетки "+expected.min+"…"+expected.max+" °C");
- const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
+ const rule=LABEL_ZONE_RULES[zone.key];
+ const zoneTemp=rule?.temperature||null;
+ if(rule){
+  const count=Array.isArray(item.dateRows)?item.dateRows.length:0;
+  if(!rule.dateCounts.includes(count))reasons.push("Нужны две или три читаемые даты");
+  if(expected&&(expected.min>zoneTemp.max||expected.max<zoneTemp.min))
+   critical.push("Температура по маркировке несовместима с зоной +2…+6 °C");
+  if(measured!==null&&(measured<zoneTemp.min||measured>zoneTemp.max))
+   critical.push("Температура зоны вне +2…+6 °C: "+measured+" °C");
+ }
+ const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,zoneTemp,storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
  if(result.status==="critical"||critical.length)return {...extra,status:"critical",issue:[result.issue,...critical].filter(Boolean).join("; ")};
  if(result.status==="review"||reasons.length)return {...extra,status:"review",issue:[result.issue,...reasons].filter(Boolean).join("; ")};
  return extra;
