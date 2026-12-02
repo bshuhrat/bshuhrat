@@ -5,7 +5,7 @@ import { handleReportMessage } from "./reports.js";
 import { handleExchangeCommand, handleExchangeMessage, onExchangeButton } from "./exchanges.js";
 import { handleImportantMessage, onImportantButton } from "./important.js";
 import { handleChecklistCommand, handleChecklistReply, onChecklistButton } from "./checklists.js";
-import { handleLabelPhoto, onLabelAlarm, handleLabelHoursCommand, handleStandaloneLabelTrigger, onStandaloneLabelZone } from "./labels.js";
+import { handleLabelPhoto, onLabelAlarm, handleLabelHoursCommand, handleStandaloneLabelTrigger, onStandaloneLabelZone, onLabelUploadButton } from "./labels.js";
 import { handleRepairCommand, handleRepairMessage, onRepairButton } from "./repairs.js";
 import { acceptSubmission, closeTask, publishTask, registerRequest } from "./services.js";
 import { taskSummary } from "./stats.js";
@@ -329,6 +329,8 @@ export async function handleGroupCallback(ctx, call) {
   const [kind, id] = call.data.split(":");
   if (kind === "cl") {
     await onChecklistButton(ctx, call);
+  } else if (kind === "lu") {
+    await onLabelUploadButton(ctx,call);
   } else if (kind === "lz") {
     await onStandaloneLabelZone(ctx,call);
   } else if (kind === "lal") {

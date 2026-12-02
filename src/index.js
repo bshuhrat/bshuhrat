@@ -6,6 +6,7 @@ import { DEFAULT_AI_MODELS } from "./reports.js";
 import { runScheduled } from "./scheduler.js";
 import { Telegram } from "./telegram.js";
 import { parseTopicLink } from "./utils.js";
+import { labelUploadPage, handleLabelUpload } from "./label-upload.js";
 
 let botUsername = null;
 
@@ -40,6 +41,7 @@ function loadConfig(env) {
       ...String(env.AI_MODEL || "").split(","),
       ...(env.AI_MODELS ? String(env.AI_MODELS).split(",") : DEFAULT_AI_MODELS),
     ].map((m) => m.trim()).filter(Boolean))],
+    labelMiniApp: String(env.LABEL_MINI_APP || "")==="1",
     labelTimezone: String(env.LABEL_TIMEZONE || "Europe/Moscow").trim(),
     labelHours: String(env.LABEL_HOURS || "09:00 23:00").trim(),
     labelRemindMinutes: Math.max(1, Math.min(60, Number(env.LABEL_REMIND_MINUTES) || 15)),
@@ -208,6 +210,12 @@ export default {
   async fetch(request, env, executionCtx) {
     const url = new URL(request.url);
 
+    if(url.pathname==="/label-upload" && request.method==="GET") return labelUploadPage();
+    if(url.pathname==="/label-upload" && request.method==="POST") {
+      const context=await makeContext(env);
+      if(executionCtx?.waitUntil) context.deferLabelJob=job=>executionCtx.waitUntil(job.catch(e=>console.error("Label job:",String(e))));
+      return handleLabelUpload(context,request,tokenOf(env));
+    }
     if (url.pathname === "/webhook" && request.method === "POST") {
       const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
       if (secret !== (await webhookSecret(tokenOf(env)))) return text("forbidden", 403);
