@@ -342,7 +342,10 @@ export async function collectLabelReads(models,read,{hedgeMs=5000,deadlineMs=200
 }
 export async function readLabelImage(ctx,fileId,system,prompt) {
  const bytes=await ctx.tg.download(fileId);
- const image={mime:bytes[0]===0x89?"image/png":"image/jpeg",b64:toBase64(bytes)};
+ if(bytes.length>8*1024*1024)throw new Error("Фото больше 8 МБ. Уменьшите файл и отправьте снова.");
+ const mime=bytes[0]===0x89?"image/png":bytes[0]===0xff&&bytes[1]===0xd8?"image/jpeg":null;
+ if(!mime)throw new Error("Формат фото не поддержан. Отправьте JPG или PNG.");
+ const image={mime,b64:toBase64(bytes)};
  const models=contestants(ctx).filter((m,i,a)=>a.findIndex(x=>x.name===m.name)===i).slice(0,3);
  async function read(model){
   try{

@@ -317,12 +317,23 @@ export async function handleLabelPhoto(ctx,msg) {
     session=sessions[0];
   }
   if (!session) return false;
-  if (!msg.photo?.length) {await ctx.tg.reply(msg,"Пришлите фото маркировок (не текст). Для завершения используйте кнопку в сообщении проверки.");return true;}
+  const documentMime=String(msg.document?.mime_type||"").toLowerCase();
+  const isImageDocument=["image/jpeg","image/png"].includes(documentMime);
+  if(!msg.photo?.length && !isImageDocument) {
+    await ctx.tg.reply(msg,"Отправьте JPG или PNG как фотографию. Если текст мелкий, отправьте снимок как файл без сжатия. Для завершения нажмите кнопку проверки.");
+    return true;
+  }
+  if(isImageDocument && msg.document.file_size>8*1024*1024) {
+    await ctx.tg.reply(msg,"Файл больше 8 МБ. Уменьшите размер или отправьте JPG/PNG как фото.");
+    return true;
+  }
   if(!(await enqueueLabelPhoto(ctx,session,msg))) await ctx.tg.reply(msg,"Фото не принято: проверка закрыта или лимит 30 фото.");
   return true;
 }
-export async function enqueueLabelPhoto(ctx,session,msg) {
-  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at) SELECT id,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=?)<30",msg.message_id,msg.photo.at(-1).file_id,msg.date>0?iso(msg.date*1000):nowIso(),session.id,session.id);
+export async function enqueueLabelPhoto(ctx,session,msg,fileId=null) {
+  const imageFileId=fileId||msg.photo?.at(-1)?.file_id||msg.document?.file_id;
+  if(!imageFileId)return false;
+  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at) SELECT id,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=?)<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),session.id,session.id);
   if(inserted.changes) {
     if(ctx.deferLabelJob) ctx.deferLabelJob(processLabelJobs(ctx,inserted.lastId));
     return true;

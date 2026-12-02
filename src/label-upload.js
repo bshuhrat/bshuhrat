@@ -36,23 +36,23 @@ export async function handleLabelUpload(ctx,req,token){
  const s=await ctx.db.one("SELECT s.* FROM label_sessions s JOIN checklist_runs r ON r.id=s.run_id WHERE s.id=? AND s.user_id=? AND s.status='active' AND r.status='open'",auth.sessionId,auth.userId);
  if(!s||!s.prompt_id||Date.now()-Date.parse(s.created_at)>8*3600000||(ctx.cfg.groupId&&s.chat_id!==ctx.cfg.groupId))return json({error:"Проверка закрыта."},403);
  const file=data.get("photo");
- if(!file||typeof file==="string"||file.size<1||file.size>8*1024*1024||!["image/jpeg","image/png","image/webp"].includes(file.type))return json({error:"Выберите JPG, PNG или WebP до 8 МБ."},400);
+ if(!file||typeof file==="string"||file.size<1||file.size>8*1024*1024||!["image/jpeg","image/png"].includes(file.type))return json({error:"Выберите JPG или PNG до 8 МБ."},400);
  const n=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=?",s.id);
  if(n.n>=30)return json({error:"Лимит 30 фото."},409);
  const form=new FormData();
  form.append("chat_id",String(s.chat_id));
  if(s.thread_id)form.append("message_thread_id",String(s.thread_id));
  form.append("reply_parameters",JSON.stringify({message_id:s.prompt_id,allow_sending_without_reply:true}));
- form.append("photo",file,"label."+ (file.type==="image/png"?"png":file.type==="image/webp"?"webp":"jpg"));
- const msg=await ctx.tg.safe("sendPhoto",form);
- if(!msg?.photo?.length)return json({error:"Не удалось отправить фото."},502);
- if(!(await enqueueLabelPhoto(ctx,s,msg)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
+ form.append("document",file,"label."+ (file.type==="image/png"?"png":"jpg"));
+ const msg=await ctx.tg.safe("sendDocument",form);
+ if(!msg?.document?.file_id)return json({error:"Не удалось отправить фото."},502);
+ if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
  return json({ok:true});
 }
 export function labelUploadPage(){
- const html=`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="https://telegram.org/js/telegram-web-app.js"></script><style>body{font:17px system-ui;margin:20px;background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#222)}button,label{display:block;width:100%;box-sizing:border-box;padding:16px;margin:12px 0;border:0;border-radius:12px;text-align:center;background:var(--tg-theme-button-color,#268bd2);color:var(--tg-theme-button-text-color,#fff);font:inherit}input{display:none}button:disabled{opacity:.5}#status{white-space:pre-wrap}</style></head><body><h3>Маркировки</h3><label>📷 Камера<input id="camera" type="file" accept="image/*" capture="environment"></label><label>🖼 Выбрать фото<input id="gallery" type="file" accept="image/*" multiple></label><p id="status"></p><button id="close">Вернуться в чат</button><script>
+ const html=`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="https://telegram.org/js/telegram-web-app.js"></script><style>body{font:17px system-ui;margin:20px;background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#222)}button,label{display:block;width:100%;box-sizing:border-box;padding:16px;margin:12px 0;border:0;border-radius:12px;text-align:center;background:var(--tg-theme-button-color,#268bd2);color:var(--tg-theme-button-text-color,#fff);font:inherit}input{display:none}button:disabled{opacity:.5}#status{white-space:pre-wrap}</style></head><body><h3>Маркировки</h3><p>Для мелкого текста используйте крупный снимок одной этикетки. Фото отправляется файлом без сжатия Telegram.</p><label>📷 Камера<input id="camera" type="file" accept="image/jpeg,image/png" capture="environment"></label><label>🖼 Выбрать фото<input id="gallery" type="file" accept="image/jpeg,image/png" multiple></label><p id="status"></p><button id="close">Вернуться в чат</button><script>
  const app=window.Telegram?.WebApp;app?.ready();const status=document.getElementById("status"),inputs=[document.getElementById("camera"),document.getElementById("gallery")];
- async function resize(file){try{const img=await createImageBitmap(file),ratio=Math.min(1,2200/Math.max(img.width,img.height)),c=document.createElement("canvas");c.width=Math.round(img.width*ratio);c.height=Math.round(img.height*ratio);c.getContext("2d").drawImage(img,0,0,c.width,c.height);img.close();return await new Promise(resolve=>c.toBlob(b=>resolve(b||file),"image/jpeg",.92));}catch{return file;}}
+ async function resize(file){try{const img=await createImageBitmap(file),ratio=Math.min(1,3600/Math.max(img.width,img.height)),c=document.createElement("canvas");c.width=Math.round(img.width*ratio);c.height=Math.round(img.height*ratio);c.getContext("2d").drawImage(img,0,0,c.width,c.height);img.close();return await new Promise(resolve=>c.toBlob(b=>resolve(b||file),"image/jpeg",.92));}catch{return file;}}
  async function upload(e){const list=Array.from(e.target.files||[]);if(!app?.initData){status.textContent="Откройте через кнопку в Telegram.";return;}inputs.forEach(i=>i.disabled=true);document.getElementById("close").disabled=true;let done=0;try{for(const f of list){const data=new FormData();data.append("initData",app.initData);data.append("photo",await resize(f),"photo.jpg");const r=await fetch("/label-upload",{method:"POST",body:data});const result=await r.json();if(!r.ok||!result.ok)throw Error(result.error||"Ошибка");done++;status.textContent="Загружено: "+done+" / "+list.length;}}catch(err){status.textContent=String(err.message);}finally{inputs.forEach(i=>{i.disabled=false;i.value="";});document.getElementById("close").disabled=false;}}
  inputs.forEach(i=>i.addEventListener("change",upload));document.getElementById("close").onclick=()=>app?.close();
  </script></body></html>`;
