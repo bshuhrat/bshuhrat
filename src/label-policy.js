@@ -92,7 +92,8 @@ export function checkLabelEvidence(result,item,zone){
    critical.push("Температура зоны вне "+range+": "+measured+" °C");
  }
  const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,zoneTemp,zoneDateCounts:rule?.dateCounts||null,fefoManual,withdrawalManual:!!rule?.withdrawal&&!isPizzaSauce(item.name),zoneProductUnknown,storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
- if(result.status==="critical"||critical.length)return {...extra,status:"critical",issue:[result.issue,...critical].filter(Boolean).join("; ")};
+ if(result.status==="critical")return {...extra,issue:[result.issue,...critical].filter(Boolean).join("; ")};
+ if(critical.length)return {...extra,status:"critical",issue:critical.join("; ")};
  if(result.status==="review"||reasons.length)return {...extra,status:"review",issue:[result.issue,...reasons].filter(Boolean).join("; ")};
  return extra;
 }
