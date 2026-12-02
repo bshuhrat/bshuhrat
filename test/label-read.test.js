@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readLabelImage, reconcileLabelReads} from "../src/reports.js";
+import {collectLabelReads, readLabelImage, reconcileLabelReads} from "../src/reports.js";
 import {evaluateLabel, sessionButtons} from "../src/labels.js";
 const a={name:"Томаты",state:"ok",unlabeledDates:true,dateRows:["01.12.26, 09:03","02.12.26, 03:03"],expires:"",thawStart:"",thawReady:"",temperature:"+2 +6",productMatch:"match",visibleProduct:"Томаты",observedZone:"topping",measuredTemp:5,temperatureSource:"storage"};
 test("independent reads agree on literal dates or reject",()=>{
@@ -67,7 +67,7 @@ test("пропущенные необязательные поля не скры
  assert.equal(read.state, "ok");
 });
 
-test("без указания типа дат частичный ответ остаётся неподтверждённым", async () => {
+test("пропущенный флаг типа дат не обнуляет читаемые строки", async () => {
  const partial = {name: "Чизкейк Нью-Йорк", state: "ok", dateRows: a.dateRows};
  const ctx = {
    cfg: {aiModels: ["first", "second"]},
@@ -80,9 +80,40 @@ test("без указания типа дат частичный ответ ос
    {kind: "working", key: "topping"}, now, null);
  assert.equal(read.name, partial.name);
  assert.deepEqual(read.dateRows, partial.dateRows);
+ assert.equal(read.state, "ok");
+ assert.equal(read.unlabeledDates, true);
  assert.equal(result.status, "review");
- assert.equal(result.expires, null);
- assert.equal(result.alarm, null);
+ assert.equal(result.expires, "2026-12-02T00:03:00Z");
+});
+
+test("спорные даты получают OCR-перепроверку, подтверждаемую другим чтением", async () => {
+ const first = {...a, dateRows:["01.12.26, 09:03", "02.12.26, 03:03"]};
+ const second = {...a, dateRows:["01.12.26, 09:03", "02.12.26, 08:03"]};
+ const calls = new Map();
+ const ctx = {
+  cfg:{aiModels:["first","second"]},
+  tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},
+  ai:{run:async(model,{messages})=>{
+   const count=(calls.get(model)||0)+1;calls.set(model,count);
+   const focused=messages[0].content.includes("только этикетки");
+   if(focused)assert.match(messages[1].content[0].text,/Кандидаты независимых чтений/);
+   const item=model==="first"&&count===1?first:second;
+   return JSON.stringify({items:[item]});
+  }},
+ };
+ const [read]=await readLabelImage(ctx,"photo","Исходная инструкция","Фото одной этикетки");
+ assert.deepEqual(read.dateRows,second.dateRows);
+ assert.equal(calls.get("first"),2);
+ assert.equal(calls.get("second"),1);
+});
+
+test("согласованные независимые чтения не запускают повторный OCR", async()=>{
+ let retries=0;
+ const r=await collectLabelReads([1,2],async()=>[a],{
+  hedgeMs:1,deadlineMs:100,refine:async()=>{retries++;return [a];},
+ });
+ assert.equal(r[0].name,a.name);
+ assert.equal(retries,0);
 });
 test("upload button is optional secure mini app or chat fallback",()=>{
  assert.equal(sessionButtons({cfg:{labelMiniApp:true,botUsername:"MyBot"}},1,0,5).inline_keyboard[0][0].url,"https://t.me/MyBot?startapp=label_5");
