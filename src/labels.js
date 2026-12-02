@@ -377,6 +377,18 @@ export function displayLabel(r,tz,now=Date.now()) {
         const rows=(r.dateRows||[]).filter(Boolean);
         lines.push(rows.length?"Распознанные строки дат: "+esc(rows.join(" · ")):"Не все строки дат удалось прочитать.");
       }
+      const rows=r.dateRows||[];
+      if([2,3].includes(rows.length)){
+        const parsed=rows.map(row=>labelExpiry(row,tz,now));
+        const expiry=parsed.at(-1);
+        if(parsed.every(date=>date&&!date.inferred)&&expiry){
+          const date=esc(fmtDt(expiry.at,tz));
+          lines.push(Date.parse(expiry.at)<=now
+            ? `Предварительно: по последней строке срок, возможно, уже истёк (${date}).`
+            : `Предварительно: по последней строке срок ещё действует до ${date}.`);
+          lines.push("Дата не подтверждена моделями — сверьте её перед решением.");
+        }
+      }
       lines.push("Снимите одну этикетку крупно и отправьте JPG/PNG как файл без сжатия.");
     }else{
       const missing=[];

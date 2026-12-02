@@ -96,3 +96,20 @@ test("предположенные даты при расхождении мод
   assert.match(message,/02\.12\.26, 03:03/);
   assert.doesNotMatch(message,/СРОЧНО СПИСАТЬ/);
 });
+
+test("при разногласии моделей бот всё же сообщает предварительно истёк срок или нет",()=>{
+ const now=Date.parse("2026-12-02T18:01:00Z"); // 21:01 по Москве
+ const uncertain={...item,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",
+  dateRows:["30.11.26, 18:38","01.12.26, 00:38","15.12.26, 00:38"]};
+ const result=evaluateLabel(uncertain,tz,now,zone,now,hours);
+ const message=displayLabel(result,tz,now);
+ assert.equal(result.status,"review");
+ assert.equal(result.expires,null,"ambiguous OCR never enables alarms or a confirmed expiry");
+ assert.equal(result.alarm,null);
+ assert.match(message,/Предварительно: по последней строке срок ещё действует до 15\.12\.2026 00:38/);
+ assert.match(message,/Дата не подтверждена моделями/);
+ assert.doesNotMatch(message,/СРОЧНО СПИСАТЬ/);
+
+ const expired=evaluateLabel({...uncertain,dateRows:["29.11.26, 18:38","30.11.26, 00:38","01.12.26, 00:38"]},tz,now,zone,now,hours);
+ assert.match(displayLabel(expired,tz,now),/возможно, уже истёк/);
+});
