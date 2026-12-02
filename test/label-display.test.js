@@ -83,3 +83,16 @@ test("при расхождении моделей объясняет, что и
   assert.match(message, /Модели не согласовали чтение этого фото/);
   assert.match(message, /Снимите одну этикетку крупно/);
 });
+
+test("предположенные даты при расхождении моделей видны только для ручной сверки", () => {
+  const now=Date.parse("2026-12-02T00:04:00Z");
+  const uncertain={...item,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите."};
+  const result=evaluateLabel(uncertain,tz,now,zone,now,hours);
+  const message=displayLabel(result,tz,now);
+  assert.equal(result.status,"review");
+  assert.equal(result.expires,null);
+  assert.equal(result.alarm,null);
+  assert.match(message,/Неподтверждённые строки/);
+  assert.match(message,/02\.12\.26, 03:03/);
+  assert.doesNotMatch(message,/СРОЧНО СПИСАТЬ/);
+});

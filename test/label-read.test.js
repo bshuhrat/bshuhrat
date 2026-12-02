@@ -11,6 +11,23 @@ test("independent reads agree on literal dates or reject",()=>{
  assert.equal(reconcileLabelReads([a],[{...a,measuredTemp:7}])[0].measuredTemp,null);
  assert.equal(reconcileLabelReads([a],null),null);
 });
+test("общие даты сохраняются при разном написании одного продукта", () => {
+ const first = {...a, name:"Чизкейк Нью-Йорк", visibleProduct:"Чизкейк"};
+ const second = {...first, name:"Чизкейк Нью-Йорк Чизберри"};
+ const [result] = reconcileLabelReads([first], [second]);
+ assert.equal(result.name, "Чизкейк Нью-Йорк");
+ assert.deepEqual(result.dateRows, first.dateRows);
+ assert.equal(result.productMatch, "unknown");
+ assert.equal(result.visibleProduct, "");
+ assert.equal(reconcileLabelReads([first], [{...second, name:"Чикен ролл"}]), null);
+ assert.equal(reconcileLabelReads([{...first, name:"Чизкейк"}], [second]), null);
+});
+
+test("совпадение дат у двух этикеток не используется для неясной привязки", () => {
+ const first = [{...a, name:"Соус"}, {...a, name:"Соус чесночный"}];
+ const second = [{...a, name:"Соус с чесноком"}, {...a, name:"Соус сливочный"}];
+ assert.equal(reconcileLabelReads(first, second), null);
+});
 test("расхождение в датах требует сверки даже при нарушениях по версии одной модели", async () => {
  const first = {...a, labelType:"working", issue:"", productMatch:"mismatch", visibleProduct:"Сыр",
    measuredTemp:15, observedZone:"courier_fridge"};
@@ -28,6 +45,42 @@ test("расхождение в датах требует сверки даже 
  assert.equal(result.observedZone, "unknown");
  assert.equal(result.measuredTemp, null);
  assert.equal(result.expectedTemp, null);
+ assert.equal(result.expires, null);
+ assert.equal(result.alarm, null);
+ assert.deepEqual(item.dateRows, first.dateRows);
+});
+test("пропущенные необязательные поля не скрывают прочитанные даты", async () => {
+ const minimal = {
+   name: "Чизкейк Нью-Йорк", state: "ok", unlabeledDates: true,
+   dateRows: ["01.12.26, 09:00", "02.12.26, 18:00"],
+ };
+ const ctx = {
+   cfg: {aiModels: ["first", "second"]},
+   tg: {download: async () => new Uint8Array([0xff, 0xd8, 0xff])},
+   ai: {run: async () => JSON.stringify({items: [minimal]})},
+ };
+ const [read] = await readLabelImage(ctx, "photo", "", "");
+ assert.equal(read.name, minimal.name);
+ assert.deepEqual(read.dateRows, minimal.dateRows);
+ assert.equal(read.productMatch, "unknown");
+ assert.equal(read.measuredTemp, null);
+ assert.equal(read.state, "ok");
+});
+
+test("без указания типа дат частичный ответ остаётся неподтверждённым", async () => {
+ const partial = {name: "Чизкейк Нью-Йорк", state: "ok", dateRows: a.dateRows};
+ const ctx = {
+   cfg: {aiModels: ["first", "second"]},
+   tg: {download: async () => new Uint8Array([0xff, 0xd8, 0xff])},
+   ai: {run: async () => JSON.stringify({items: [partial]})},
+ };
+ const [read] = await readLabelImage(ctx, "photo", "", "");
+ const now = Date.parse("2026-12-01T10:00:00Z");
+ const result = evaluateLabel(read, "Europe/Moscow", now,
+   {kind: "working", key: "topping"}, now, null);
+ assert.equal(read.name, partial.name);
+ assert.deepEqual(read.dateRows, partial.dateRows);
+ assert.equal(result.status, "review");
  assert.equal(result.expires, null);
  assert.equal(result.alarm, null);
 });

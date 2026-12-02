@@ -274,30 +274,100 @@ function contestants(ctx) {
 
 // Используем уже настроенные модели для чтения маркировок, без отдельного API-ключа.
 // Два независимых чтения параллельно; сравниваем даты и количество этикеток.
-export function labelReadKey(i) {
- const date=x=>String(x||"").trim().replace(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/,"$3.$2.$1 $4:$5").replace(/\b(\d{2})\.(\d{2})\.(\d{2})(?=,?\s)/g,"$1.$2.20$3").replace(/,\s*/g," ").replace(/\s+/g," ");
- const name=String(i.name||"").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
- const sauce=(i.sauceLabels||[]).map(l=>JSON.stringify([l.role,l.dateRows.map(date),String(l.temperature||"").replace(/\s+/g,"")])).sort();
- return JSON.stringify([name,i.state,i.unlabeledDates,(i.dateRows||[]).map(date),date(i.expires),date(i.thawStart),date(i.thawReady),sauce]);
+const labelDate = value => String(value || "").trim()
+  .replace(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/, "$3.$2.$1 $4:$5")
+  .replace(/\b(\d{2})\.(\d{2})\.(\d{2})(?=,?\s)/g, "$1.$2.20$3")
+  .replace(/,\s*/g, " ").replace(/\s+/g, " ");
+
+const labelName = value => String(value || "").toLowerCase()
+  .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+function labelEvidenceKey(item) {
+ const rows = (item.dateRows || []).map(labelDate);
+ const expiry = labelDate(item.expires);
+ const thawStart = labelDate(item.thawStart);
+ const thawReady = labelDate(item.thawReady);
+ const sauceDates = (item.sauceLabels || []).flatMap(label => label.dateRows || []).map(labelDate);
+ const sauce = (item.sauceLabels || []).map(label => JSON.stringify([
+   label.role, label.dateRows.map(labelDate), String(label.temperature || "").replace(/\s+/g, ""),
+ ])).sort();
+ if (!rows.some(Boolean) && !expiry && !thawStart && !thawReady && !sauceDates.some(Boolean))
+   return null;
+ return JSON.stringify([item.state, item.unlabeledDates, rows, expiry, thawStart, thawReady, sauce]);
 }
-export function reconcileLabelReads(a,b) {
- if(!a?.length||!b?.length||a.length!==b.length)return null;
- const right=[...b],out=[];
- for(const x of a){
-  const pos=right.findIndex(y=>labelReadKey(x)===labelReadKey(y));if(pos<0)return null;
-  const y=right.splice(pos,1)[0],r={...x};
-  if(String(x.temperature||"").replace(/\s+/g,"")!==String(y.temperature||"").replace(/\s+/g,""))r.temperature="";
-  if(x.productMatch!==y.productMatch||x.visibleProduct!==y.visibleProduct){r.productMatch="unknown";r.visibleProduct="";}
-  if(x.observedZone!==y.observedZone)r.observedZone="unknown";
-  if(x.measuredTemp!==y.measuredTemp||x.temperatureSource!==y.temperatureSource){r.measuredTemp=null;r.temperatureSource="unknown";}
-  if(x.labelType!==y.labelType)r.labelType="unknown";
-  out.push(r);
+
+export function labelReadKey(item) {
+ return JSON.stringify([labelName(item.name), labelEvidenceKey(item)]);
+}
+
+function compatibleLabelNames(first, second) {
+ const a = labelName(first);
+ const b = labelName(second);
+ if (a === b) return a.length >= 4;
+ const shorter = a.length <= b.length ? a : b;
+ return shorter.split(" ").length >= 2 &&
+   (a.startsWith(b + " ") || b.startsWith(a + " "));
+}
+
+function mergeLabelReads(first, second) {
+ const result = {...first};
+ if (labelName(first.name) !== labelName(second.name)) {
+   result.name = labelName(first.name).length <= labelName(second.name).length
+     ? first.name : second.name;
+   result.productMatch = "unknown";
+   result.visibleProduct = "";
  }
- return out;
+ if (String(first.temperature || "").replace(/\s+/g, "") !==
+     String(second.temperature || "").replace(/\s+/g, "")) result.temperature = "";
+ if (first.productMatch !== second.productMatch || first.visibleProduct !== second.visibleProduct) {
+   result.productMatch = "unknown";
+   result.visibleProduct = "";
+ }
+ if (first.observedZone !== second.observedZone) result.observedZone = "unknown";
+ if (first.measuredTemp !== second.measuredTemp || first.temperatureSource !== second.temperatureSource) {
+   result.measuredTemp = null;
+   result.temperatureSource = "unknown";
+ }
+ if (first.labelType !== second.labelType) result.labelType = "unknown";
+ if (first.state === "violation" && first.issue !== second.issue)
+   result.issue = "Обе модели обнаружили нарушение маркировки. Проверьте фото вручную.";
+ return result;
+}
+
+function matchedLabels(first, second) {
+ const used = new Set();
+ const matches = [];
+ for (let i = 0; i < first.length; i++) {
+   const j = second.findIndex((item, index) => !used.has(index) &&
+     labelReadKey(first[i]) === labelReadKey(item));
+   if (j >= 0) {
+     used.add(j);
+     matches.push({index: i, item: mergeLabelReads(first[i], second[j])});
+   }
+ }
+ for (let i = 0; i < first.length; i++) {
+   if (matches.some(match => match.index === i)) continue;
+   const key = labelEvidenceKey(first[i]);
+   if (!key || first.filter(item => labelEvidenceKey(item) === key).length !== 1 ||
+       second.filter(item => labelEvidenceKey(item) === key).length !== 1) continue;
+   const j = second.findIndex((item, index) => !used.has(index) &&
+     labelEvidenceKey(item) === key && compatibleLabelNames(first[i].name, item.name));
+   if (j >= 0) {
+     used.add(j);
+     matches.push({index: i, item: mergeLabelReads(first[i], second[j])});
+   }
+ }
+ return matches.sort((a, b) => a.index - b.index).map(match => match.item);
+}
+
+export function reconcileLabelReads(a, b) {
+ if (!a?.length || !b?.length || a.length !== b.length) return null;
+ const matches = matchedLabels(a, b);
+ return matches.length === a.length ? matches : null;
 }
 function uncertainRead(items) {
  // Одиночный ответ не является доказательством даже для температуры или продукта.
- return (items?.length?items:[{name:"Фото"}]).map(i=>({name:i.name,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",expires:"",thawStart:"",thawReady:"",dateRows:[],unlabeledDates:true,sauceLabels:[],temperature:"",visibleProduct:"",productMatch:"unknown",observedZone:"unknown",measuredTemp:null,temperatureSource:"unknown",labelType:"unknown"}));
+ return (items?.length?items:[{name:"Фото"}]).map(i=>({name:i.name,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",expires:"",thawStart:"",thawReady:"",dateRows:Array.isArray(i.dateRows)?i.dateRows.slice(0,6):[],unlabeledDates:true,sauceLabels:[],temperature:"",visibleProduct:"",productMatch:"unknown",observedZone:"unknown",measuredTemp:null,temperatureSource:"unknown",labelType:"unknown"}));
 }
 export function partialLabelConsensus(reads){
  // Сохраняем совпавшие записи одной пары моделей с учётом количества.
@@ -305,12 +375,7 @@ export function partialLabelConsensus(reads){
  let best=[],remaining=0;
  for(let a=0;a<reads.length;a++)for(let b=a+1;b<reads.length;b++){
   if(!reads[a]?.length||!reads[b]?.length)continue;
-  const right=[...reads[b]],matched=[];
-  for(const x of reads[a]){
-   const j=right.findIndex(y=>labelReadKey(y)===labelReadKey(x));
-   if(j<0)continue;
-   matched.push(...reconcileLabelReads([x],[right.splice(j,1)[0]]));
-  }
+  const matched=matchedLabels(reads[a],reads[b]);
   const missing=Math.max(reads[a].length,reads[b].length)-matched.length;
   if(matched.length>best.length||(matched.length===best.length&&missing<remaining)){best=matched;remaining=missing;}
  }
@@ -340,6 +405,48 @@ export async function collectLabelReads(models,read,{hedgeMs=5000,deadlineMs=200
   return partialLabelConsensus(reads);
  }finally{clearTimeout(timer);clearTimeout(hedge);}
 }
+function normalizeLabelItems(items) {
+ if (!Array.isArray(items) || items.length > 30) return null;
+ const matchValues = ["match", "mismatch", "unknown"];
+ const zoneValues = ["display", "cash_back", "dough", "topping", "packing", "defrost",
+   "prepared_storage", "courier_fridge", "unknown"];
+ const labelTypes = ["defrost", "working", "both", "unknown"];
+ const states = ["ok", "violation", "unclear"];
+ return items.map(item => {
+   const source = item && typeof item === "object" && !Array.isArray(item) ? item : {};
+   const rowsValid = Array.isArray(source.dateRows) && source.dateRows.length <= 6 &&
+     source.dateRows.every(row => typeof row === "string");
+   const nameValid = typeof source.name === "string" && source.name.trim();
+   const stateValid = states.includes(source.state) && typeof source.unlabeledDates === "boolean";
+   const sauceValid = source.sauceLabels === undefined || (Array.isArray(source.sauceLabels) &&
+     source.sauceLabels.length <= 3 && source.sauceLabels.every(label =>
+       label && ["cold", "working", "unknown"].includes(label.role) &&
+       Array.isArray(label.dateRows) && label.dateRows.length <= 6 &&
+       label.dateRows.every(row => typeof row === "string")));
+   const state = nameValid && stateValid && rowsValid && sauceValid ? source.state : "unclear";
+   const unlabeledDates = source.unlabeledDates === false ? false : true;
+   return {
+     name: nameValid ? source.name : "Фото",
+     state,
+     issue: typeof source.issue === "string" ? source.issue : "",
+     dateRows: rowsValid ? source.dateRows : [],
+     unlabeledDates,
+     expires: unlabeledDates ? "" : typeof source.expires === "string" ? source.expires : "",
+     thawStart: unlabeledDates ? "" : typeof source.thawStart === "string" ? source.thawStart : "",
+     thawReady: unlabeledDates ? "" : typeof source.thawReady === "string" ? source.thawReady : "",
+     labelType: unlabeledDates ? "unknown" : labelTypes.includes(source.labelType) ? source.labelType : "unknown",
+     sauceLabels: sauceValid && Array.isArray(source.sauceLabels) ? source.sauceLabels : [],
+     temperature: typeof source.temperature === "string" ? source.temperature : "",
+     visibleProduct: typeof source.visibleProduct === "string" ? source.visibleProduct : "",
+     productMatch: matchValues.includes(source.productMatch) ? source.productMatch : "unknown",
+     observedZone: zoneValues.includes(source.observedZone) ? source.observedZone : "unknown",
+     measuredTemp: typeof source.measuredTemp === "number" && Number.isFinite(source.measuredTemp)
+       ? source.measuredTemp : null,
+     temperatureSource: ["product", "storage"].includes(source.temperatureSource)
+       ? source.temperatureSource : "unknown",
+   };
+ });
+}
 export async function readLabelImage(ctx,fileId,system,prompt) {
  const bytes=await ctx.tg.download(fileId);
  if(bytes.length>8*1024*1024)throw new Error("Фото больше 8 МБ. Уменьшите файл и отправьте снова.");
@@ -352,19 +459,7 @@ export async function readLabelImage(ctx,fileId,system,prompt) {
    const raw=await model.run(system,prompt,image,4096);
    const start=raw.indexOf("{"),end=raw.lastIndexOf("}");if(start<0||end<=start)return null;
    const parsed=JSON.parse(raw.slice(start,end+1));
-   if(Array.isArray(parsed.items) && parsed.items.length <= 30 &&
-          parsed.items.every(i => i && typeof i.name === "string" &&
-            typeof i.expires === "string" && typeof i.issue === "string" &&
-            typeof i.thawStart === "string" && typeof i.thawReady === "string" &&
-            Array.isArray(i.dateRows) && i.dateRows.length<=6 && i.dateRows.every(d=>typeof d==="string") &&
-            typeof i.unlabeledDates==="boolean" && typeof i.temperature==="string" &&
-            (i.sauceLabels===undefined || (Array.isArray(i.sauceLabels)&&i.sauceLabels.length<=3&&i.sauceLabels.every(l=>l&&["cold","working","unknown"].includes(l.role)&&Array.isArray(l.dateRows)&&l.dateRows.length<=6&&l.dateRows.every(d=>typeof d==="string")&&typeof l.temperature==="string"))) &&
-            typeof i.visibleProduct==="string" && ["match","mismatch","unknown"].includes(i.productMatch) &&
-            ["display","cash_back","dough","topping","packing","defrost","prepared_storage","courier_fridge","unknown"].includes(i.observedZone) &&
-            (i.measuredTemp===null || (typeof i.measuredTemp==="number" && Number.isFinite(i.measuredTemp))) &&
-            ["product","storage","unknown"].includes(i.temperatureSource) &&
-            ["defrost","working","both","unknown"].includes(i.labelType) &&
-            ["ok", "violation", "unclear"].includes(i.state)))return parsed.items;
+   return normalizeLabelItems(parsed.items);
   }catch(e){console.warn("Маркировка:",model.name,String(e));}
   return null;
  }

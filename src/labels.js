@@ -24,7 +24,7 @@ export async function onLabelUploadButton(ctx,call) {
   const id=Number(call.data.split(":")[1]);
   const s=await ctx.db.one("SELECT * FROM label_sessions WHERE id=? AND status='active'",id);
   if(!s||s.user_id!==call.from.id||s.chat_id!==call.message.chat.id||s.prompt_id!==call.message.message_id) {await ctx.tg.answer(call.id,"Откройте свою проверку.",true);return;}
-  await ctx.tg.answer(call.id,"Ответьте на это сообщение фото через 📎 или камеру.",true);
+  await ctx.tg.answer(call.id,"Отправьте JPG/PNG как файл через 📎 ответом на это сообщение. Фото с камеры тоже принимается.",true);
 }
 const alarmButtons = id => ({inline_keyboard:[[
   {text:"✅ Использовано до срока",callback_data:`lal:${id}:used`},
@@ -122,7 +122,8 @@ export function classifyLabel(item, tz, now=Date.now(), warnHours=4, zone={kind:
   if (item?.unlabeledDates===true) {
     // Неполные, нечитабельные или неизвестные форматы не считаются подтверждённым сроком списания.
     return {...base,expires:null,thawReady:null,thawStart:null,storageStart:null,status:item.state==="violation"?"critical":"review",
-      issue:item.state==="violation"?(issue||"Нарушение маркировки"):"Не удалось подтвердить все строки дат: переснимите маркировку или проверьте вручную"};
+      issue:item.state==="violation"?(issue||"Нарушение маркировки"):
+        item.state==="unclear"&&issue?issue:"Не удалось подтвердить все строки дат: переснимите маркировку или проверьте вручную"};
   }
   // Не списываем по предположению о годе или по нечитаемой маркировке.
   if (item?.state!=="ok") {
@@ -285,7 +286,8 @@ export async function startLabelSession(ctx,run,index,item,call) {
   const created=await ctx.db.run("INSERT OR IGNORE INTO label_sessions(run_id,item_index,chat_id,thread_id,user_id,user_name,created_at) VALUES(?,?,?,?,?,?,?)",run.id,index,run.chat_id,run.thread_id,call.from.id,fullName(call.from),nowIso());
   if (!created.changes) {await ctx.tg.answer(call.id,"Проверка уже запущена.",true);return;}
   const sent=await ctx.tg.send(run.chat_id,
-    `🏷 <b>${esc(labelZone(item).name)}</b>`,
+    `🏷 <b>${esc(labelZone(item).name)}</b>
+Пришлите фото ответом сюда. Если даты мелкие, отправьте JPG/PNG как файл через 📎.`,
     {thread:run.thread_id,replyTo:run.message_id,markup:sessionButtons(ctx,run.id,index,created.lastId)});
   if (!sent) {
     await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=?",created.lastId);
@@ -369,6 +371,8 @@ export function displayLabel(r,tz,now=Date.now()) {
     if(unreadable){
       if(issue.includes("двумя моделями")){
         lines.push("Модели не согласовали чтение этого фото.");
+        const candidates=(r.dateRows||[]).filter(Boolean);
+        if(candidates.length)lines.push("Неподтверждённые строки: "+esc(candidates.join(" · ")));
       }else{
         const rows=(r.dateRows||[]).filter(Boolean);
         lines.push(rows.length?"Распознанные строки дат: "+esc(rows.join(" · ")):"Не все строки дат удалось прочитать.");
