@@ -10,7 +10,7 @@ test("дефростация: отдельное время уведомлени
  assert.equal(r.thawNotice.readyAt,"2026-12-02T09:00:00Z");
  assert.equal(r.alarm.remind,"2026-12-02T14:45:00Z");
  assert.equal(r.fefoManual,true);
- assert.equal(displayLabel(r,tz,now).includes("Дефростация до:"),true);
+ assert.match(displayLabel(r,tz,now),/Дефростация до .*; не использовать раньше/);
  assert.equal(run({measuredTemp:6.1}).status,"critical");
  assert.equal(run({measuredTemp:6.1}).thawNotice,null);
  assert.equal(run({measuredTemp:2}).thawNotice.readyAt,r.thawNotice.readyAt);

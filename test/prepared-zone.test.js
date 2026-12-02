@@ -27,7 +27,7 @@ test("нарезка: даты, диапазон, ассортимент, уве
  assert.equal(pending.status,"review");
  assert.equal(pending.thawStatus,"pending");
  assert.equal(pending.thawNotice,null);
- assert.equal(displayLabel(pending,tz,now).includes("Не использовать до готовности"),true);
+ assert.match(displayLabel(pending,tz,now),/не использовать раньше/);
  assert.equal(labelZonePrompt(zone).includes("грибы"),true);
 });
 test("нарезка: FEFO только для подтверждённого вида и готовых продуктов",()=>{

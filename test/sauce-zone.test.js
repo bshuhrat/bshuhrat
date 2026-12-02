@@ -13,7 +13,7 @@ test("соус: две этикетки отдельно, температура
  const r=run();assert.equal(r.status,"soon");assert.equal(r.sauceColdExpires,"2026-12-03T15:00:00Z");assert.equal(r.expires,"2026-12-02T15:00:00Z");
  assert.equal(r.alarm.remind,"2026-12-02T14:45:00Z");
  assert.equal(r.fefoManual,false);assert.equal(r.withdrawalManual,false);
- assert.equal(displayLabel(r,tz,now).includes("Холодильник:"),true);
+ assert.match(displayLabel(r,tz,now),/Срок соуса — холодильник:/);
  assert.equal(run({sauceLabels:[work]}).status,"review");
  assert.equal(run({sauceLabels:[cold]}).expires,null);
  assert.equal(run({sauceLabels:[cold,{...work,role:"unknown"}]}).alarm,null);

@@ -24,7 +24,7 @@ test("задняя линия: продукты, две даты, ночной �
  assert.equal(run({name:"Незнакомый продукт",visibleProduct:"Незнакомый продукт"}).status,"review");
  assert.equal(run({name:"Незнакомый продукт",visibleProduct:"Незнакомый продукт"}).alarm.night,false);
  assert.equal(run({dateRows:["02.12.26, 08:00","02.12.26, 09:00","02.12.26, 18:00"]}).status,"review");
- assert.equal(displayLabel(run({dateRows:["02.12.26, 08:00","02.12.26, 09:00","02.12.26, 18:00"]}),tz,now).includes("маркировку (2 даты)"),true);
+ assert.match(displayLabel(run({dateRows:["02.12.26, 08:00","02.12.26, 09:00","02.12.26, 18:00"]}),tz,now),/3 строки дат/);
  assert.equal(run({dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}).status,"critical");
  assert.equal(run({dateRows:["02.12.26, 09:00","03.12.26, 03:00"]}).alarm.night,true);
  assert.equal(labelZonePrompt(zone).includes("корица"),true);

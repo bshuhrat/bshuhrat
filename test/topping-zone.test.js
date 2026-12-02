@@ -8,7 +8,7 @@ const run=(patch={},observed=now)=>evaluateLabel({...item,...patch},tz,now,zone,
 test("линия: завершение дефростации фиксируется по времени фото",()=>{
  const r=run();assert.equal(r.thawStatus,"completed");
  assert.equal(r.status,"soon");
- assert.equal(displayLabel(r,tz,now).includes("Дефростация завершена по маркировке"),true);
+ assert.match(displayLabel(r,tz,now),/ПРЕДВАРИТЕЛЬНО В НОРМЕ/);
  assert.equal(r.alarm.remind,"2026-12-02T14:45:00Z");
  const pending=run({dateRows:["02.12.26, 06:00","02.12.26, 12:00","02.12.26, 18:00"]});
  assert.equal(pending.status,"critical");assert.equal(pending.thawStatus,"pending");assert.equal(pending.alarm,null);

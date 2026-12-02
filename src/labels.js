@@ -364,11 +364,6 @@ function tempRangeText(range) {
   return (range.min===range.max?value(range.min):value(range.min)+"…"+value(range.max))+" °C";
 }
 
-function labelDateRole(index,count) {
-  if(count===2)return ["Начало хранения","Срок годности"][index]||`Строка ${index+1}`;
-  if(count===3)return ["Начало дефростации","Окончание дефростации","Срок годности"][index]||`Строка ${index+1}`;
-  return `Строка ${index+1}`;
-}
 function dateRowsCount(count) {
   const word=count===1?"строка":count>=2&&count<=4?"строки":"строк";
   return `${count} ${word} дат`;
@@ -382,149 +377,108 @@ function temperatureRelation(range,zoneTemp) {
 function labelAuditLines(r,tz,now,uncertain=false) {
   const lines=[],rows=Array.isArray(r.dateRows)?r.dateRows:[],expected=r.zoneDateCounts;
   const countOkay=expected?expected.includes(rows.length):null;
-  if(expected){
-    const expectedText=expected.length===1?dateRowsCount(expected[0]):expected.join(" или ")+" строки дат";
-    lines.push(`Маркировка: ${dateRowsCount(rows.length)}; норма зоны — ${expectedText}; ${countOkay?"количество подходит":"количество не подходит"}.`);
-  }else{
-    lines.push(`Маркировка: распознано ${dateRowsCount(rows.length)}; норма количества для зоны не задана.`);
-  }
   const parsed=rows.map(row=>labelExpiry(row,tz,now));
-  if(rows.length){
-    const heading=r.dateRowsAgreed?"Строки дат (модели согласны):":uncertain?"Кандидаты строк дат (сверьте вручную):":"Строки дат:";
-    const details=rows.map((row,index)=>{
-      const raw=String(row||"").trim(),date=parsed[index];
-      const expanded=date&&!date.inferred?` (${fmtDt(date.at,tz)})`:date?.inferred?" (год не указан)":"";
-      return `${index+1}. ${labelDateRole(index,rows.length)}: ${raw?esc(raw):"не прочитана"}${expanded?esc(expanded):""}`;
-    });
-    lines.push(heading+"\n"+details.join("\n"));
-  }else{
-    lines.push("Строки дат на этикетке не распознаны.");
-  }
-
   const datesValid=[2,3].includes(rows.length)&&parsed.every(date=>date&&!date.inferred);
   let ordered=null,startsBeforeNow=null;
   if(datesValid){
     const times=parsed.map(date=>Date.parse(date.at));
     ordered=times.every((time,index)=>index===0||time>times[index-1]);
     startsBeforeNow=times[0]<=now;
-    lines.push(`${r.dateRowsAgreed?"Порядок дат":"Предварительный порядок дат"}: ${ordered?"хронологически верный":"нарушен"}${startsBeforeNow?"":"; первая дата ещё не наступила"}.`);
-  }else if([2,3].includes(rows.length)){
-    lines.push("Порядок дат не проверить: в одной или нескольких строках не подтверждены дата или год.");
   }
-  if(datesValid){
-    const last=parsed.at(-1),expiryMs=Date.parse(r.expires||last.at),confirmed=r.expiryRowAgreed===true;
-    const date=esc(fmtDt(Number.isFinite(expiryMs)?new Date(expiryMs).toISOString():last.at,tz));
-    const prefix=confirmed&&!uncertain?"Срок годности":"Предварительный срок годности";
-    lines.push(Date.parse(last.at)<=now||Number.isFinite(expiryMs)&&expiryMs<=now
-      ?`${prefix}: истёк ${date}.`
-      :`${prefix}: действует до ${date}.`);
-  }else if(rows.length&&parsed.at(-1)?.inferred){
-    lines.push(`Срок годности: ${esc(String(rows.at(-1)||""))}; год не указан, требуется сверка.`);
-  }else if(r.expires&&Number.isFinite(Date.parse(r.expires))){
-    const confirmed=r.expiryRowAgreed===true;
-    const prefix=confirmed&&!uncertain?"Срок годности":"Предварительный срок годности";
-    const date=esc(fmtDt(r.expires,tz));
-    lines.push(Date.parse(r.expires)<=now?`${prefix}: истёк ${date}.`:`${prefix}: действует до ${date}.`);
-  }else{
-    lines.push("Срок годности не подтверждён.");
-  }
-  const structurallyCorrect=countOkay!==false&&datesValid&&ordered&&startsBeforeNow&&r.dateRowsAgreed===true&&!r.rowMappingConflict;
-  lines.push("Проверка корректности дат: "+(structurallyCorrect?"подтверждены количество и порядок":"требуется сверка")+".");
+  const dateStructureOkay=countOkay!==false&&datesValid&&ordered&&startsBeforeNow&&!r.rowMappingConflict;
+  const dateStructureBad=countOkay===false||datesValid&&(!ordered||!startsBeforeNow||r.rowMappingConflict);
+  const dateConfirmed=r.dateRowsAgreed===true&&r.expiryRowAgreed===true&&!r.rowMappingConflict;
+  const last=datesValid?parsed.at(-1):null;
+  const expiryMs=r.expires&&Number.isFinite(Date.parse(r.expires))?Date.parse(r.expires):last?Date.parse(last.at):NaN;
+  const expiryKnown=Number.isFinite(expiryMs);
+  const expiryActive=expiryKnown&&expiryMs>now;
+  const expiryBad=expiryKnown&&!expiryActive;
 
   const rawCandidates=Array.isArray(r.temperatureCandidates)&&r.temperatureCandidates.length?r.temperatureCandidates:[r.temperature].filter(Boolean);
   const parsedCandidates=rawCandidates.map(labelTemperature).filter(Boolean);
   const uniqueCandidates=[...new Map(parsedCandidates.map(range=>[`${range.min}:${range.max}`,range])).values()];
   const temperatureConfirmed=r.temperatureAgreed===true&&uniqueCandidates.length===1;
+  const temperatureFits=uniqueCandidates.length===1&&!!r.zoneTemp&&uniqueCandidates[0].min>=r.zoneTemp.min&&uniqueCandidates[0].max<=r.zoneTemp.max;
+  const temperatureBad=uniqueCandidates.length===1&&!!r.zoneTemp&&(uniqueCandidates[0].min<r.zoneTemp.min||uniqueCandidates[0].max>r.zoneTemp.max);
+  const temperatureDisputed=uniqueCandidates.length>1;
+  const measuredBad=typeof r.measuredTemp==="number"&&((r.expectedTemp&&(r.measuredTemp<r.expectedTemp.min||r.measuredTemp>r.expectedTemp.max))||(r.zoneTemp&&(r.measuredTemp<r.zoneTemp.min||r.measuredTemp>r.zoneTemp.max)));
+  const confirmedViolation=r.status==="critical"||dateConfirmed&&dateStructureBad||r.expiryRowAgreed===true&&expiryBad||temperatureConfirmed&&temperatureBad||!uncertain&&measuredBad;
+  const possibleViolation=dateStructureBad||expiryBad||temperatureBad||measuredBad;
+  const labelFactsOkay=dateStructureOkay&&expiryActive&&temperatureFits&&!r.rowMappingConflict&&r.productMatch!=="mismatch"&&(r.observedZone===r.expectedZone||r.observedZone==="unknown");
+  const markingConfirmed=labelFactsOkay&&dateConfirmed&&temperatureConfirmed&&r.productMatch==="match"&&r.expectedZone!=="unknown"&&r.observedZone===r.expectedZone;
+  let verdict;
+  if(confirmedViolation)verdict="НЕ В НОРМЕ";
+  else if(possibleViolation)verdict="ПРЕДВАРИТЕЛЬНО НЕ В НОРМЕ";
+  else if(temperatureDisputed)verdict="НЕЛЬЗЯ ПОДТВЕРДИТЬ НОРМУ";
+  else if(labelFactsOkay)verdict=markingConfirmed?"МАРКИРОВКА В НОРМЕ":uncertain||!dateConfirmed||!temperatureConfirmed?"ПРЕДВАРИТЕЛЬНО В НОРМЕ":"МАРКИРОВКА В НОРМЕ";
+  else verdict="НЕЛЬЗЯ ПОДТВЕРДИТЬ НОРМУ";
+  lines.push(verdict);
+
+  if(datesValid){
+    const date=esc(fmtDt(new Date(expiryMs).toISOString(),tz));
+    const prefix=r.expiryRowAgreed===true&&!uncertain?"":"Предварительно: ";
+    const datesSummary=countOkay===false?`${dateRowsCount(rows.length)} (норма зоны: ${expected.join(" или ")})`:dateStructureOkay?`${dateRowsCount(rows.length)}, порядок верный`:dateStructureBad?`${dateRowsCount(rows.length)}, порядок/количество не в норме`:`${dateRowsCount(rows.length)}, проверить порядок`;
+    lines.push(`${prefix}Срок до ${date} — ${expiryActive?"действует":"истёк"}; ${datesSummary}.`);
+  }else if(expiryKnown){
+    const date=esc(fmtDt(new Date(expiryMs).toISOString(),tz));
+    lines.push(`Предварительный срок до ${date} — ${expiryActive?"действует":"истёк"}; проверить даты.`);
+  }else if(rows.length&&parsed.at(-1)?.inferred){
+    lines.push(`Срок годности ${esc(String(rows.at(-1)||""))}; год на этикетке не указан.`);
+  }else{
+    lines.push("Срок годности не распознан.");
+  }
+  if(!datesValid){
+    const expectedCount=expected?(expected.length===1?dateRowsCount(expected[0]):expected.join(" или ")+" строки дат"):"";
+    const countRule=expected?`; норма зоны — ${expectedCount}`:"";
+    lines.push(`Распознано ${dateRowsCount(rows.length)}${countRule}.`);
+  }
   if(uniqueCandidates.length){
     const text=uniqueCandidates.map(tempRangeText).join(" / ");
-    lines.push(`${temperatureConfirmed?"Температура на этикетке":"Предварительный режим на этикетке"}: ${text}${temperatureConfirmed?"":" (модели не подтвердили режим)"}.`);
+    const prefix=temperatureConfirmed?"":"Предварительно: ";
     if(r.zoneTemp){
-      const relations=uniqueCandidates.map(range=>temperatureRelation(range,r.zoneTemp));
-      const relation=[...new Set(relations)].join(" / ");
-      lines.push(`Сверка режима с нормой зоны: ${relation}; норма ${esc(tempRangeText(r.zoneTemp))}.`);
+      const comparisons=uniqueCandidates.map(range=>`${tempRangeText(range)} — ${temperatureRelation(range,r.zoneTemp)}`);
+      lines.push(`${prefix}Температура этикетки ${comparisons.join(" / ")} (норма зоны ${esc(tempRangeText(r.zoneTemp))}).`);
     }else{
-      lines.push("Общий диапазон температуры для этой зоны не задан; сверяйте режим с требованиями продукта.");
+      lines.push(`${prefix}Температура этикетки ${text}; норма зоны не задана.`);
     }
   }else{
-    lines.push("Температура на этикетке не распознана или не подтверждена.");
-    if(r.zoneTemp)lines.push("Норма температуры зоны: "+esc(tempRangeText(r.zoneTemp))+".");
-    else lines.push("Общий диапазон температуры для этой зоны не задан.");
+    lines.push("Температура этикетки не распознана.");
   }
   if(typeof r.measuredTemp==="number"){
     const labelOkay=r.expectedTemp?r.measuredTemp>=r.expectedTemp.min&&r.measuredTemp<=r.expectedTemp.max:null;
     const zoneOkay=r.zoneTemp?r.measuredTemp>=r.zoneTemp.min&&r.measuredTemp<=r.zoneTemp.max:null;
-    const judgments=[];
-    if(labelOkay!==null)judgments.push(`по режиму этикетки ${labelOkay?"в норме":"вне нормы"}`);
-    if(zoneOkay!==null)judgments.push(`по зоне ${zoneOkay?"в норме":"вне нормы"}`);
-    lines.push(`Фактическая температура: ${r.measuredTemp} °C${judgments.length?"; "+judgments.join("; "):""}.`);
+    const actualOkay=labelOkay!==false&&zoneOkay!==false;
+    lines.push(`Фактическая температура ${r.measuredTemp} °C — ${actualOkay?"в норме":"не в норме"}.`);
   }else{
-    lines.push("Фактическая температура: показание термометра на фото не подтверждено; проверьте термометром.");
+    lines.push("Фактическую температуру проверьте термометром.");
   }
-  if(r.productMatch==="match")lines.push("Соответствие продукта этикетке: подтверждено"+(r.visibleProduct?" ("+esc(r.visibleProduct)+")":"")+".");
-  else if(r.productMatch==="mismatch")lines.push("Соответствие продукта этикетке: не совпадает"+(r.visibleProduct?" (на фото: "+esc(r.visibleProduct)+")":"")+".");
-  else lines.push("Соответствие продукта этикетке не подтверждено.");
-  if(r.expectedZoneName){
-    const observed=r.observedZone!=="unknown"?(ZONE_NAMES[r.observedZone]||r.observedZone):"не определена";
-    const zoneMatch=r.observedZone==="unknown"?"совпадение не подтверждено":r.observedZone===r.expectedZone?"совпадает":"не совпадает";
-    lines.push(`Зона на фото: ${esc(observed)}; ожидаемая зона: ${esc(r.expectedZoneName)} — ${zoneMatch}.`);
+  if(uncertain){
+    const issue=String(r.issue||"");
+    lines.push(/от одной модели/.test(issue)?"Одно чтение ИИ; для подтверждения переснимите этикетку крупно.":"Модели расходятся; переснимите этикетку крупно для подтверждения.");
+  }else if(r.status==="review"&&r.issue){
+    const reason=String(r.issue).split(";")[0].trim();
+    if(reason&&!/Фактическую температуру проверьте термометром/i.test(reason))lines.push("Проверить: "+esc(short(reason,120))+".");
   }
   return lines;
 }
 
 export function displayLabel(r,tz,now=Date.now()) {
   const name=esc(r.name);
-  const expired=!!r.expires && !r.expiryInferred && Date.parse(r.expires)<=now;
   const disputedRead=r.status==="review"&&(UNCONFIRMED_LABEL_READ.test(String(r.issue||""))||/Не удалось подтвердить все строки дат/.test(String(r.issue||"")));
-  if(expired){
-    return [`🟥 <b>СРОЧНО СПИСАТЬ</b> 🟥`,`<b>${name}</b> — срок истёк`,...labelAuditLines(r,tz,now)].join("\n");
-  }
-  if(r.status==="critical") {
-    const reason=String(r.issue||"Нарушение").split(";")[0].replace(/\. Убрать с линии\.$/,"");
-    return [`🔴 <b>${name}</b> — ${esc(short(reason,120))}. Не использовать.`,...labelAuditLines(r,tz,now)].join("\n");
-  }
-  const lines=[`${r.status==="review"?"🟠":r.alarm?.night?"🌙":r.alarm?"🟡":"🟢"} <b>${name}</b> — ${r.status==="review"?"проверить вручную":r.alarm?.night?"ночной риск":r.alarm?"будильник":"в норме"}`];
+  const audit=labelAuditLines(r,tz,now,disputedRead),verdict=audit.shift();
+  const icon=verdict==="НЕ В НОРМЕ"||r.status==="critical"?"🔴":verdict.includes("ПРЕДВАРИТЕЛЬНО")||verdict.includes("НЕЛЬЗЯ")||r.status==="review"?"🟠":r.alarm?.night?"🌙":r.alarm?"🟡":"🟢";
+  const lines=[`${icon} <b>${name}</b> — ${verdict}`];
   if(r.sauce){
-    lines.push("Холодильник: "+(r.sauceColdExpires?esc(fmtDt(r.sauceColdExpires,tz)):"не подтверждено"));
-    lines.push("Раскатка: "+(r.sauceWorkingExpires?esc(fmtDt(r.sauceWorkingExpires,tz)):"не подтверждено"));
+    lines.push("Срок соуса — холодильник: "+(r.sauceColdExpires?esc(fmtDt(r.sauceColdExpires,tz)):"не подтверждён")+"; раскатка: "+(r.sauceWorkingExpires?esc(fmtDt(r.sauceWorkingExpires,tz)):"не подтверждена")+".");
     for(const warning of r.sauceWarnings||[])lines.push("⚠️ "+esc(warning));
   }
-  if(r.thawStatus==="pending"&&r.thawNotice) lines.push("🔵 Дефростация до: "+esc(fmtDt(r.thawNotice.readyAt,tz)));
-  else if(r.thawStatus==="pending"&&r.thawReady) lines.push("Дефростация до: "+esc(fmtDt(r.thawReady,tz))+". Не использовать до готовности.");
-  if(r.thawStatus==="completed") lines.push("✅ Дефростация завершена по маркировке"+(r.zoneDateCounts?.length===1&&r.zoneDateCounts[0]===3?". Проверить готовность.":""));
-  else if(r.thawStatus==="unknown") lines.push("Проверить дефростацию");
-  if(r.status==="review"){
-    const issue=String(r.issue||"");
-    const unreadable=UNCONFIRMED_LABEL_READ.test(issue)||/Не удалось подтвердить все строки дат/.test(issue);
-    if(unreadable){
-      if(/Модели не согласовали|Даты не подтверждены двумя моделями/.test(issue)){
-        lines.push("Модели не согласовали чтение этого фото.");
-      }else if(/от одной модели/.test(issue)){
-        lines.push("Получено только одно чтение; этикетка не подтверждена.");
-      }else if(/Не удалось получить чтение/.test(issue)){
-        lines.push("ИИ не смог прочитать этикетку.");
-      }else{
-        lines.push("Чтение маркировки не подтверждено.");
-      }
-      lines.push("Снимите одну этикетку крупно и отправьте JPG/PNG как файл без сжатия.");
-    }else{
-      const missing=[];
-      if(r.inferred) missing.push("год");
-      if(!r.expires || (r.zoneDateCounts&&!r.zoneDateCounts.includes(r.dateRows?.length))) missing.push(r.zoneDateCounts?.length===1?"маркировку ("+r.zoneDateCounts[0]+" даты)":"даты");
-      if(r.productMatch!=="match") missing.push("продукт");
-      if(r.zoneProductUnknown) missing.push("ассортимент зоны");
-      if(r.fefoManual) missing.push("FEFO");
-      if(r.withdrawalManual) missing.push("время извлечения");
-      if(r.observedZone==="unknown") missing.push("зону");
-      if(r.measuredTemp===null || !r.expectedTemp) missing.push("температуру");
-      const timing=/дефростац|размороз|размещени|маркировк/i.test(issue)&&!/продукта этикетке|зону подтвердите/i.test(issue)?issue.split(";")[0]:"";
-      if(r.fefoManual && r.dateRows?.length===3 && !r.expires) lines.push("Переснять 3 даты");
-      if(issue) lines.push(esc(short(issue,350)));
-      if(missing.length) lines.push("Проверить: "+missing.join(", "));
-      else if(!timing) lines.push("Проверить маркировку");
-    }
+  if(r.thawStatus==="pending"&&r.thawReady)lines.push("Дефростация до "+esc(fmtDt(r.thawReady,tz))+"; не использовать раньше.");
+  if(r.status==="critical"&&r.issue){
+    const reason=String(r.issue).split(";")[0].replace(/\. Убрать с линии\.$/,"");
+    lines.push(esc(short(reason,120))+".");
   }
-  lines.push(...labelAuditLines(r,tz,now,disputedRead));
-  if(r.alarm) lines.push("⏰ "+esc(fmtDt(r.alarm.remind,tz))+(r.alarm.night?" — ночной риск":""));
+  if(r.alarm)lines.push("Будильник: "+esc(fmtDt(r.alarm.remind,tz))+(r.alarm.night?" — ночной риск":"")+".");
+  lines.push(...audit);
   return lines.join("\n");
 }
 
