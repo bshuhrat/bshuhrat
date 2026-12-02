@@ -1,0 +1,33 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {labelZonePrompt,LABEL_ZONE_RULES,parseLabelHours,cashBackProductKnown} from "../src/label-policy.js";
+import {evaluateLabel,displayLabel} from "../src/labels.js";
+const tz="Europe/Moscow",now=Date.parse("2026-12-02T07:00:00Z"),hours=parseLabelHours("09:00 23:00"),zone={kind:"working",key:"cash_back",name:"Задняя линия кассы"};
+const item={name:"Сироп",dateRows:["02.12.26, 09:00","02.12.26, 18:00"],unlabeledDates:true,state:"ok",issue:"",temperature:"+2 +27",visibleProduct:"Сироп",productMatch:"match",observedZone:"cash_back",measuredTemp:20,temperatureSource:"storage"};
+const run=(patch={},z=zone)=>evaluateLabel({...item,...patch},tz,now,z,now,hours);
+test("задняя линия: границы и отдельное требование этикетки",()=>{
+ assert.equal(LABEL_ZONE_RULES.cash_back.temperature.max,27);
+ assert.equal(run({measuredTemp:2}).status,"soon");
+ assert.equal(run({measuredTemp:27}).status,"soon");
+ assert.equal(run({measuredTemp:1.9}).status,"critical");
+ assert.equal(run({measuredTemp:27.1}).status,"critical");
+ assert.equal(run({temperature:"+2 +6",measuredTemp:20}).status,"critical");
+ assert.equal(run({temperature:"+2 +6",measuredTemp:5}).status,"soon");
+ assert.equal(run({temperature:"+28 +30",measuredTemp:null}).status,"critical");
+ assert.equal(run({measuredTemp:null}).status,"review");
+ assert.equal(run({measuredTemp:null}).alarm.night,false);
+ assert.equal(run({temperature:"+1 +30",measuredTemp:28}).issue.includes("+2…+27"),true);
+});
+test("задняя линия: продукты, две даты, ночной риск",()=>{
+ for(const name of ["Соус","Сироп","Кофе","Корица"])assert.equal(run({name,visibleProduct:name}).status,"soon");
+ assert.equal(cashBackProductKnown("Корица"),true);
+ assert.equal(run({name:"Незнакомый продукт",visibleProduct:"Незнакомый продукт"}).status,"review");
+ assert.equal(run({name:"Незнакомый продукт",visibleProduct:"Незнакомый продукт"}).alarm.night,false);
+ assert.equal(run({dateRows:["02.12.26, 08:00","02.12.26, 09:00","02.12.26, 18:00"]}).status,"review");
+ assert.equal(displayLabel(run({dateRows:["02.12.26, 08:00","02.12.26, 09:00","02.12.26, 18:00"]}),tz,now).includes("маркировку (2 даты)"),true);
+ assert.equal(run({dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}).status,"critical");
+ assert.equal(run({dateRows:["02.12.26, 09:00","03.12.26, 03:00"]}).alarm.night,true);
+ assert.equal(labelZonePrompt(zone).includes("корица"),true);
+ assert.equal(LABEL_ZONE_RULES.display.temperature.max,6);
+ assert.equal(LABEL_ZONE_RULES.display.dateCounts.length,2);
+});

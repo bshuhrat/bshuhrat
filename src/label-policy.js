@@ -39,12 +39,17 @@ export function storageGuidance(range) {
 }
 // Только подтверждённые управляющим правила конкретной зоны.
 export const LABEL_ZONE_RULES={
- display:{products:["десерты","напитки","салаты","чикен роллы","другие продукты"],dateCounts:[2,3],temperature:{min:2,max:6}}
+ display:{products:["десерты","напитки","салаты","чикен роллы","другие продукты"],dateCounts:[2,3],temperature:{min:2,max:6},openList:true},
+ cash_back:{products:["соусы","сиропы","кофе","корица"],dateCounts:[2],temperature:{min:2,max:27},openList:false}
 };
 export function labelZonePrompt(zone){
  const rule=LABEL_ZONE_RULES[zone.key];
  if(!rule)return "";
- return "Зона: "+zone.name+". Здесь могут храниться "+rule.products.join(", ")+". Это не закрытый список. Допустимы этикетки с "+rule.dateCounts.join(" или ")+" датами. Температура зоны +"+rule.temperature.min+"…+"+rule.temperature.max+" °C. Не подставляй этот диапазон вместо текста этикетки или показаний термометра; считывай только то, что видно. Не угадывай содержимое. Не считай напитки, салаты и чикен роллы посторонними только из-за названия зоны.";
+ return "Зона: "+zone.name+". Подтверждённые продукты: "+rule.products.join(", ")+(rule.openList?". Это не закрытый список.":". Другие продукты требуют ручного подтверждения, не угадывай категорию.")+" Допустимо число дат: "+rule.dateCounts.join(" или ")+". Температура зоны +"+rule.temperature.min+"…+"+rule.temperature.max+" °C. Не подставляй этот диапазон вместо текста этикетки или показаний термометра; считывай только то, что видно. Не угадывай содержимое и не считай перечисленные продукты посторонними.";
+}
+// Опознаём только явно названные категории; неизвестный ассортимент не объявляем нарушением автоматически.
+export function cashBackProductKnown(name){
+ return /(?:соус|сироп|кофе|кофей|кориц|cinnamon|coffee|syrup|sauce)/iu.test(String(name||""));
 }
 export function checkLabelEvidence(result,item,zone){
  const expected=labelTemperature(item.temperature),product=item.productMatch||"unknown",actualZone=item.observedZone||"unknown";
@@ -61,13 +66,15 @@ export function checkLabelEvidence(result,item,zone){
  const zoneTemp=rule?.temperature||null;
  if(rule){
   const count=Array.isArray(item.dateRows)?item.dateRows.length:0;
-  if(!rule.dateCounts.includes(count))reasons.push("Нужны две или три читаемые даты");
+  const range="+"+zoneTemp.min+"…+"+zoneTemp.max+" °C";
+  if(!rule.dateCounts.includes(count))reasons.push(rule.dateCounts.length===1?"Нужны две читаемые даты":"Нужны две или три читаемые даты");
+  if(zone.key==="cash_back"&&!cashBackProductKnown(item.name)&&!cashBackProductKnown(item.visibleProduct))reasons.push("Проверить ассортимент задней линии");
   if(expected&&(expected.min>zoneTemp.max||expected.max<zoneTemp.min))
-   critical.push("Температура по маркировке несовместима с зоной +2…+6 °C");
+   critical.push("Температура по маркировке несовместима с зоной "+range);
   if(measured!==null&&(measured<zoneTemp.min||measured>zoneTemp.max))
-   critical.push("Температура зоны вне +2…+6 °C: "+measured+" °C");
+   critical.push("Температура зоны вне "+range+": "+measured+" °C");
  }
- const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,zoneTemp,storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
+ const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,zoneTemp,zoneDateCounts:rule?.dateCounts||null,zoneProductUnknown:zone.key==="cash_back"&&!cashBackProductKnown(item.name)&&!cashBackProductKnown(item.visibleProduct),storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
  if(result.status==="critical"||critical.length)return {...extra,status:"critical",issue:[result.issue,...critical].filter(Boolean).join("; ")};
  if(result.status==="review"||reasons.length)return {...extra,status:"review",issue:[result.issue,...reasons].filter(Boolean).join("; ")};
  return extra;

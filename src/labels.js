@@ -300,8 +300,9 @@ export function displayLabel(r,tz,now=Date.now()) {
   else if(r.zoneTemp) lines.push("Норма зоны: +"+r.zoneTemp.min+"…+"+r.zoneTemp.max+" °C");
   if(r.status==="review"){
     const missing=[];
-    if(!r.expires || (r.zoneTemp&&![2,3].includes(r.dateRows?.length))) missing.push("даты");
+    if(!r.expires || (r.zoneDateCounts&&!r.zoneDateCounts.includes(r.dateRows?.length))) missing.push(r.zoneDateCounts?.length===1?"маркировку (2 даты)":"даты");
     if(r.productMatch!=="match") missing.push("продукт");
+    if(r.zoneProductUnknown) missing.push("ассортимент зоны");
     if(r.observedZone==="unknown") missing.push("зону");
     if(r.measuredTemp===null || !r.expectedTemp) missing.push("температуру");
     const timing=/дефростац|размороз|размещени|маркировк/i.test(r.issue||"")&&!/продукта этикетке|зону подтвердите/i.test(r.issue||"")?String(r.issue).split(";")[0]:"";
