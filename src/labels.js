@@ -104,7 +104,9 @@ export function interpretLabelRows(item, tz, observedAt=Date.now()) {
 }
 
 export function classifyLabel(item, tz, now=Date.now(), warnHours=4, zone={kind:"unknown"}, observedAt=now) {
-  item=interpretLabelRows(item,tz,observedAt);
+  // Смысл трёх дат на тесте ещё не подтверждён: не переносим схему дефростации.
+  const doughUnknown=zone.key==="dough" && item?.unlabeledDates===true && item?.dateRows?.length===3;
+  if(!doughUnknown)item=interpretLabelRows(item,tz,observedAt);
   const name=short(item?.name || "Неопознанный продукт"), issue=short(item?.issue,160);
   const expiry=labelExpiry(item?.expires,tz,now);
   const ready=labelExpiry(item?.thawReady,tz,observedAt);
@@ -121,7 +123,7 @@ export function classifyLabel(item, tz, now=Date.now(), warnHours=4, zone={kind:
   if (item?.unlabeledDates===true) {
     // Неполные, нечитабельные или неизвестные форматы не считаются подтверждённым сроком списания.
     return {...base,expires:null,thawReady:null,thawStart:null,storageStart:null,status:item.state==="violation"?"critical":"review",
-      issue:item.state==="violation"?(issue||"Нарушение маркировки"):"Не удалось подтвердить все строки дат: переснимите маркировку или проверьте вручную"};
+      issue:item.state==="violation"?(issue||"Нарушение маркировки"):doughUnknown?"Уточнить значение трёх дат теста":"Не удалось подтвердить все строки дат: переснимите маркировку или проверьте вручную"};
   }
   if (expiry && Date.parse(expiry.at)<=now) return result("critical","Срок годности истёк"+(issue?"; "+issue:""));
   if (item?.state==="violation") return result("critical",issue||"Нарушение маркировки");
@@ -309,9 +311,12 @@ export function displayLabel(r,tz,now=Date.now()) {
     if(!r.expires || (r.zoneDateCounts&&!r.zoneDateCounts.includes(r.dateRows?.length))) missing.push(r.zoneDateCounts?.length===1?"маркировку (2 даты)":"даты");
     if(r.productMatch!=="match") missing.push("продукт");
     if(r.zoneProductUnknown) missing.push("ассортимент зоны");
+    if(r.fefoManual) missing.push("FEFO");
+    if(r.withdrawalManual) missing.push("время извлечения");
     if(r.observedZone==="unknown") missing.push("зону");
     if(r.measuredTemp===null || !r.expectedTemp) missing.push("температуру");
     const timing=/дефростац|размороз|размещени|маркировк/i.test(r.issue||"")&&!/продукта этикетке|зону подтвердите/i.test(r.issue||"")?String(r.issue).split(";")[0]:"";
+    if(r.fefoManual && r.dateRows?.length===3 && !r.expires) lines.push("Уточнить значение 3 дат");
     if(timing) lines.push(esc(short(timing,100)));
     if(missing.length) lines.push("Проверить: "+missing.join(", "));
     else if(!timing) lines.push("Проверить маркировку");
@@ -320,6 +325,21 @@ export function displayLabel(r,tz,now=Date.now()) {
   return lines.join("\n");
 }
 
+// Список приоритетов FEFO, не доказательство фактического порядка использования.
+export function doughFefoPriority(results,tz,now=Date.now()) {
+  const groups=new Map();
+  for(const r of results){
+    const size=String(r.name||"").match(/(?:^|[^\d])(20|25|30|35)\s*(?:см|cm)(?![\p{L}\d])/iu);
+    if(!size||!r.expires||!Number.isFinite(Date.parse(r.expires))||Date.parse(r.expires)<=now||r.inferred||r.status==="critical")continue;
+    const key=String(r.name).toLowerCase().replace(/\s+/g," ").trim();
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(r);
+  }
+  return [...groups.values()].filter(g=>new Set(g.map(r=>r.expires)).size>1).map(g=>{
+    const sorted=[...g].sort((a,b)=>Date.parse(a.expires)-Date.parse(b.expires));
+    return {name:sorted[0].name,first:sorted[0].expires};
+  });
+}
 export async function processLabelJobs(ctx,photoId=null) {
   const now=nowIso();
   const jobs=await ctx.db.all(`SELECT p.*,s.chat_id,s.thread_id,s.run_id,s.item_index,r.items AS run_items FROM label_photos p
@@ -371,12 +391,14 @@ export async function finishLabelSession(ctx,run,index,item,call) {
     const critical=results.filter(r=>r.status==="critical"), review=results.filter(r=>r.status==="review"),
       soon=results.filter(r=>r.alarm);
     const zone=short(zoneInfo.name,100);
+    const priority=zoneInfo.key==="dough"?doughFefoPriority(results,tz,now):[];
     const status=critical.length||review.length?"fail":"ok";
     const thawed=results.filter(r=>r.thawStatus==="completed").length;
     const note=`ИИ: ${zone} · 🔴 ${critical.length} · 🟠 ${review.length} · 🟡 ${soon.length} · фото ${photos.length}`+
       (thawed?` · Дефростация по маркировке завершена: ${thawed}`:"")+
       (critical.length?" · "+critical.map(r=>r.name+": "+r.issue).join("; ").slice(0,180):"")+
-      (review.length?" · требуется ручная проверка":"");
+      (review.length?" · требуется ручная проверка":"")+
+      (priority.length?" · FEFO: "+priority.map(r=>r.name+" сначала "+fmtDt(r.first,tz)).join("; ").slice(0,300):"");
     // Транзакция D1: результат, будильники и завершение сессии записываются вместе.
     const d1=ctx.db.d1;
     const stmts=[d1.prepare(`INSERT INTO checklist_checks(run_id,item_index,user_id,user_name,checked_at,result,note,photo_file_id)
@@ -393,7 +415,8 @@ export async function finishLabelSession(ctx,run,index,item,call) {
     if(run.kind==="label_standalone") stmts.push(d1.prepare("UPDATE checklist_runs SET status='done', completed_at=?,completed_by_id=?,completed_by_name=? WHERE id=? AND status='open'").bind(nowIso(),call.from.id,fullName(call.from),run.id));
     await d1.batch(stmts);
     const text=`🏷 <b>${esc(zone)}</b> · готово\n🔴 ${critical.length} · 🟠 ${review.length} · ⏰ ${soon.length} (ночь: ${soon.filter(r=>r.alarm.night).length})`+
-      (critical.length?"\nНарушения устранить.":"")+(review.length?"\nСверить маркировки.":"");
+      (critical.length?"\nНарушения устранить.":"")+(review.length?"\nСверить маркировки.":"")+
+      (priority.length?"\nFEFO — сначала:\n"+priority.map(r=>esc(r.name)+" · "+esc(fmtDt(r.first,tz))).join("\n"):"");
     if(session.prompt_id) await ctx.tg.edit(run.chat_id,session.prompt_id,text);
     await ctx.tg.answer(call.id,"Результаты сохранены.");
     return true;
