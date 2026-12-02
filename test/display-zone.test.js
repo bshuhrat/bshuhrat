@@ -25,7 +25,7 @@ test("витрина: продукты, даты и независимость �
  assert.equal(run({dateRows:["02.12.26, 09:00"]}).status,"review");
  assert.equal(run({dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}).status,"critical");
  assert.equal(run({dateRows:["02.12.26, 09:00","03.12.26, 03:00"]}).alarm.night,true);
- assert.equal(run({temperature:"+7 +25",measuredTemp:10,observedZone:"courier_fridge"},{kind:"storage",key:"courier_fridge"}).status,"soon");
- assert.equal(labelZonePrompt({key:"courier_fridge"}),"");
+ assert.equal(run({temperature:"+7 +25",measuredTemp:10,observedZone:"courier_fridge"},{kind:"storage",key:"courier_fridge"}).status,"review");
+ assert.equal(LABEL_ZONE_RULES.courier_fridge.temperature,null);
  assert.equal(labelZonePrompt(zone).includes("чикен роллы"),true);
 });
