@@ -136,7 +136,7 @@ function summaryLines(ctx, run, checks) {
   const items = itemsOf(run);
   const lines = [];
   const fails = checks.filter((c) => resultOf(c) === "fail");
-  const labelChecks = checks.filter(c => isLabelItem(run, parseItem(items[c.item_index])) && c.note?.startsWith("ИИ:"));
+  const labelChecks = checks.filter(c => isLabelItem(run, parseItem(items[c.item_index])) && /^(?:Маркировка|ИИ):/.test(c.note||""));
   const measures = checks.filter((c) => (c.note || c.photo_file_id) && resultOf(c) === "ok" && !labelChecks.includes(c));
   lines.push("", `✅ В норме: <b>${checks.length - fails.length}</b> · ❌ Нарушений: <b>${fails.length}</b>`);
   if (fails.length) {
@@ -190,7 +190,7 @@ function runText(ctx, run, checks, view = "item") {
   lines.push("");
   if (section) lines.push(`📌 <b>${esc(section.name)}</b> · пункт ${index - section.first + 1} из ${section.total}`);
   lines.push(`${labelOf(p)}<b>${index + 1}.</b> ${esc(p.text)}`);
-  if (isLabelItem(run, p)) lines.push("<i>🏷 Проверьте все продукты зоны вручную или отправьте фото маркировок на проверку ИИ.</i>");
+  if (isLabelItem(run, p)) lines.push("<i>🏷 Проверьте все продукты зоны вручную или отправьте фото маркировок на проверку.</i>");
   else if (p.measure) lines.push("<i>🌡 Нужен замер: нажмите «Внести показание» и пришлите фото или число.</i>");
   const check = checked.get(index);
   if (check) {
@@ -223,7 +223,7 @@ function keyboard(run, checks, view = "item") {
         : p.measure
           ? [btn("🌡 Внести показание", `cl:${id}:ms:${index}`, "success"), btn("❌ Не в норме", `cl:${id}:no:${index}`, "danger")]
           : [btn("✅ В норме", `cl:${id}:ok:${index}`, "success"), btn("❌ Нарушение", `cl:${id}:no:${index}`, "danger")],
-      ...(isLabelItem(run, p) ? [[btn("📸 Проверить маркировки ИИ", `cl:${id}:la:${index}`)]] : []),
+      ...(isLabelItem(run, p) ? [[btn("📸 Проверить маркировку", `cl:${id}:la:${index}`)]] : []),
       [
         btn("◀️ Назад", `cl:${id}:go:${(index - 1 + total) % total}`),
         btn("📋 Разделы", `cl:${id}:sec`),
@@ -521,7 +521,7 @@ export async function onChecklistButton(ctx, call) {
     }
     if (action === "ok") {
       const current = (await ctx.db.checklistChecks(run.id)).find(c => c.item_index === index);
-      if (current?.result === "fail" && current.note?.startsWith("ИИ:")) {
+      if (current?.result === "fail" && /^(?:Маркировка|ИИ):/.test(current.note||"")) {
         await ctx.tg.answer(call.id, "Проведите повторную проверку маркировок после исправления.", true);
         return;
       }

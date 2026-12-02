@@ -70,7 +70,10 @@ test("спорный температурный режим показывает 
  const result=evaluateLabel(item,"Europe/Moscow",Date.parse("2026-12-01T10:00:00Z"),{kind:"working",key:"topping"},Date.parse("2026-12-01T10:00:00Z"),null);
  assert.equal(result.status,"review");
  assert.equal(result.expectedTemp,null);
- assert.match(displayLabel(result,"Europe/Moscow",Date.parse("2026-12-01T10:00:00Z")),/\+2…\+6 °C — соответствует норме зоны \/ \+7…\+25 °C — не соответствует норме зоны/);
+ const message=displayLabel(result,"Europe/Moscow",Date.parse("2026-12-01T10:00:00Z"));
+ assert.match(message,/ПРОВЕРИТЬ/);
+ assert.match(message,/Температурный режим на этикетке не подтверждён/);
+ assert.doesNotMatch(message,/ИИ|модел/i);
 });
 test("пропущенные необязательные поля не скрывают прочитанные даты", async () => {
  const minimal = {

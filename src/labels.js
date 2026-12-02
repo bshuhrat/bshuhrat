@@ -13,7 +13,7 @@ state: ok — текст самой этикетки и число строк д
 
 const iso = ms => new Date(ms).toISOString().slice(0, 19) + "Z";
 const short = (x, n=110) => String(x || "").slice(0,n);
-const UNCONFIRMED_LABEL_READ=/Даты не подтверждены двумя моделями|Модели не согласовали чтение|Модели не подтвердили маркировку|Чтение этикетки получено только от одной модели|Не удалось получить чтение этикетки от моделей/;
+const UNCONFIRMED_LABEL_READ=/Даты не подтверждены двумя моделями|Модели не согласовали чтение|Модели не подтвердили маркировку|Чтение этикетки получено только от одной модели|Получено только одно чтение|Не удалось получить чтение этикетки от моделей/;
 export function sessionButtons(ctx,run,index,sessionId) {
   const name=ctx.cfg.botUsername;
   const upload=ctx.cfg.labelMiniApp && /^[a-zA-Z0-9_]+$/.test(name||"")
@@ -262,7 +262,7 @@ export function standaloneLabelZones() {
 }
 export async function handleStandaloneLabelTrigger(ctx,msg) {
   if(!isStandaloneLabelTrigger(msg.text)) return false;
-  if(!ctx.ai&&!ctx.cfg.geminiKey) {await ctx.tg.reply(msg,"ИИ недоступен.");return true;}
+  if(!ctx.ai&&!ctx.cfg.geminiKey) {await ctx.tg.reply(msg,"Проверка фото временно недоступна.");return true;}
   const rows=standaloneLabelZones().map(({zone})=>[{text:zone.name,callback_data:`lz:${msg.from.id}:${zone.key}`}]);
   await ctx.tg.send(msg.chat.id,"🏷 <b>Проверка маркировки</b>\nВыберите зону.",{thread:threadOf(msg),replyTo:msg.message_id,markup:{inline_keyboard:rows}});
   return true;
@@ -273,7 +273,7 @@ export async function onStandaloneLabelZone(ctx,call) {
   if(ctx.cfg.groupId && call.message.chat.id!==ctx.cfg.groupId) {await ctx.tg.answer(call.id,"Группа не подключена.",true);return;}
   const choice=standaloneLabelZones().find(x=>x.zone.key===key);
   if(!choice) {await ctx.tg.answer(call.id,"Зона не найдена.",true);return;}
-  if(!ctx.ai&&!ctx.cfg.geminiKey) {await ctx.tg.answer(call.id,"ИИ недоступен.",true);return;}
+  if(!ctx.ai&&!ctx.cfg.geminiKey) {await ctx.tg.answer(call.id,"Проверка фото временно недоступна.",true);return;}
   const chat=call.message.chat.id, thread=threadOf(call.message), now=nowIso();
   // Служебный run отдельного типа, одна запись на сообщение выбора. Не публикуется по расписанию.
   const keyDate=`label:${chat}:${call.message.message_id}`;
@@ -296,7 +296,7 @@ export async function startLabelSession(ctx,run,index,item,call) {
     await ctx.tg.answer(call.id,"Проверка уже запущена. Используйте её сообщение.",true);return;
   }
   if (!ctx.ai && !ctx.cfg.geminiKey) {
-    await ctx.tg.answer(call.id,"ИИ не настроен. Проверьте маркировки вручную.",true);return;
+    await ctx.tg.answer(call.id,"Проверка маркировки не настроена. Проверьте маркировки вручную.",true);return;
   }
   const created=await ctx.db.run("INSERT OR IGNORE INTO label_sessions(run_id,item_index,chat_id,thread_id,user_id,user_name,created_at) VALUES(?,?,?,?,?,?,?)",run.id,index,run.chat_id,run.thread_id,call.from.id,fullName(call.from),nowIso());
   if (!created.changes) {await ctx.tg.answer(call.id,"Проверка уже запущена.",true);return;}
@@ -368,12 +368,6 @@ function dateRowsCount(count) {
   const word=count===1?"строка":count>=2&&count<=4?"строки":"строк";
   return `${count} ${word} дат`;
 }
-function temperatureRelation(range,zoneTemp) {
-  if(!zoneTemp)return "норма зоны не задана";
-  if(range.min>=zoneTemp.min&&range.max<=zoneTemp.max)return "соответствует норме зоны";
-  if(range.max<zoneTemp.min||range.min>zoneTemp.max)return "не соответствует норме зоны";
-  return "частично выходит за норму зоны";
-}
 function labelAuditLines(r,tz,now,uncertain=false) {
   const lines=[],rows=Array.isArray(r.dateRows)?r.dateRows:[],expected=r.zoneDateCounts;
   const countOkay=expected?expected.includes(rows.length):null;
@@ -388,11 +382,10 @@ function labelAuditLines(r,tz,now,uncertain=false) {
   const dateStructureOkay=countOkay!==false&&datesValid&&ordered&&startsBeforeNow&&!r.rowMappingConflict;
   const dateStructureBad=countOkay===false||datesValid&&(!ordered||!startsBeforeNow||r.rowMappingConflict);
   const dateConfirmed=r.dateRowsAgreed===true&&r.expiryRowAgreed===true&&!r.rowMappingConflict;
-  const last=datesValid?parsed.at(-1):null;
-  const expiryMs=r.expires&&Number.isFinite(Date.parse(r.expires))?Date.parse(r.expires):last?Date.parse(last.at):NaN;
-  const expiryKnown=Number.isFinite(expiryMs);
-  const expiryActive=expiryKnown&&expiryMs>now;
-  const expiryBad=expiryKnown&&!expiryActive;
+  const last=parsed.at(-1);
+  const expiryMs=r.expires&&Number.isFinite(Date.parse(r.expires))&&!r.expiryInferred
+    ?Date.parse(r.expires):last&&!last.inferred?Date.parse(last.at):NaN;
+  const expiryKnown=Number.isFinite(expiryMs),expiryActive=expiryKnown&&expiryMs>now,expiryBad=expiryKnown&&!expiryActive;
 
   const rawCandidates=Array.isArray(r.temperatureCandidates)&&r.temperatureCandidates.length?r.temperatureCandidates:[r.temperature].filter(Boolean);
   const parsedCandidates=rawCandidates.map(labelTemperature).filter(Boolean);
@@ -402,82 +395,78 @@ function labelAuditLines(r,tz,now,uncertain=false) {
   const temperatureBad=uniqueCandidates.length===1&&!!r.zoneTemp&&(uniqueCandidates[0].min<r.zoneTemp.min||uniqueCandidates[0].max>r.zoneTemp.max);
   const temperatureDisputed=uniqueCandidates.length>1;
   const measuredBad=typeof r.measuredTemp==="number"&&((r.expectedTemp&&(r.measuredTemp<r.expectedTemp.min||r.measuredTemp>r.expectedTemp.max))||(r.zoneTemp&&(r.measuredTemp<r.zoneTemp.min||r.measuredTemp>r.zoneTemp.max)));
-  const confirmedViolation=r.status==="critical"||dateConfirmed&&dateStructureBad||r.expiryRowAgreed===true&&expiryBad||temperatureConfirmed&&temperatureBad||!uncertain&&measuredBad;
-  const possibleViolation=dateStructureBad||expiryBad||temperatureBad||measuredBad;
-  const labelFactsOkay=dateStructureOkay&&expiryActive&&temperatureFits&&!r.rowMappingConflict&&r.productMatch!=="mismatch"&&(r.observedZone===r.expectedZone||r.observedZone==="unknown");
-  const markingConfirmed=labelFactsOkay&&dateConfirmed&&temperatureConfirmed&&r.productMatch==="match"&&r.expectedZone!=="unknown"&&r.observedZone===r.expectedZone;
-  let verdict;
-  if(confirmedViolation)verdict="НЕ В НОРМЕ";
-  else if(possibleViolation)verdict="ПРЕДВАРИТЕЛЬНО НЕ В НОРМЕ";
-  else if(temperatureDisputed)verdict="НЕЛЬЗЯ ПОДТВЕРДИТЬ НОРМУ";
-  else if(labelFactsOkay)verdict=markingConfirmed?"МАРКИРОВКА В НОРМЕ":uncertain||!dateConfirmed||!temperatureConfirmed?"ПРЕДВАРИТЕЛЬНО В НОРМЕ":"МАРКИРОВКА В НОРМЕ";
-  else verdict="НЕЛЬЗЯ ПОДТВЕРДИТЬ НОРМУ";
+  const productMismatch=r.productMatch==="mismatch";
+  const zoneMismatch=r.observedZone!=="unknown"&&r.expectedZone!=="unknown"&&r.observedZone!==r.expectedZone;
+  const issue=String(r.issue||"");
+  const thawMismatch=/Продукт на рабочей линии до окончания дефростации|Дефростация ещё не окончена; проверьте допустимость хранения/i.test(issue);
+  const confirmedViolation=r.status==="critical"||!uncertain&&dateConfirmed&&dateStructureBad||!uncertain&&r.expiryRowAgreed===true&&expiryBad||temperatureConfirmed&&temperatureBad||!uncertain&&measuredBad||!uncertain&&productMismatch||!uncertain&&zoneMismatch;
+  const markingConfirmed=r.status!=="critical"&&dateStructureOkay&&expiryActive&&temperatureFits&&dateConfirmed&&temperatureConfirmed&&r.productMatch==="match"&&!productMismatch&&!zoneMismatch&&r.expectedZone!=="unknown"&&!r.zoneProductUnknown&&!r.rowMappingConflict&&!uncertain&&!(r.sauceWarnings?.length);
+  const verdict=confirmedViolation?"НЕ ПРОХОДИТ":markingConfirmed?"ПРОХОДИТ":"ПРОВЕРИТЬ";
   lines.push(verdict);
 
-  if(datesValid){
-    const date=esc(fmtDt(new Date(expiryMs).toISOString(),tz));
-    const prefix=r.expiryRowAgreed===true&&!uncertain?"":"Предварительно: ";
-    const datesSummary=countOkay===false?`${dateRowsCount(rows.length)} (норма зоны: ${expected.join(" или ")})`:dateStructureOkay?`${dateRowsCount(rows.length)}, порядок верный`:dateStructureBad?`${dateRowsCount(rows.length)}, порядок/количество не в норме`:`${dateRowsCount(rows.length)}, проверить порядок`;
-    lines.push(`${prefix}Срок до ${date} — ${expiryActive?"действует":"истёк"}; ${datesSummary}.`);
-  }else if(expiryKnown){
-    const date=esc(fmtDt(new Date(expiryMs).toISOString(),tz));
-    lines.push(`Предварительный срок до ${date} — ${expiryActive?"действует":"истёк"}; проверить даты.`);
-  }else if(rows.length&&parsed.at(-1)?.inferred){
-    lines.push(`Срок годности ${esc(String(rows.at(-1)||""))}; год на этикетке не указан.`);
-  }else{
-    lines.push("Срок годности не распознан.");
+  if(verdict==="ПРОХОДИТ"){
+    lines.push(`Годен до ${esc(fmtDt(new Date(expiryMs).toISOString(),tz))}.`);
+    return lines;
   }
-  if(!datesValid){
-    const expectedCount=expected?(expected.length===1?dateRowsCount(expected[0]):expected.join(" или ")+" строки дат"):"";
-    const countRule=expected?`; норма зоны — ${expectedCount}`:"";
-    lines.push(`Распознано ${dateRowsCount(rows.length)}${countRule}.`);
+  if(expiryBad&&(r.expiryRowAgreed===true||r.status==="critical")&&!uncertain)lines.push(`Срок годности истёк ${esc(fmtDt(new Date(expiryMs).toISOString(),tz))}.`);
+  else if(expiryKnown&&expiryActive&&r.expiryRowAgreed===true&&!uncertain)lines.push(`Годен до ${esc(fmtDt(new Date(expiryMs).toISOString(),tz))}.`);
+  else if(expiryKnown)lines.push(`Срок до ${esc(fmtDt(new Date(expiryMs).toISOString(),tz))} — сверьте по этикетке.`);
+  else if(last?.inferred)lines.push(`Срок годности: ${esc(String(rows.at(-1)||""))}; год не указан.`);
+  else lines.push("Срок годности не подтверждён.");
+
+  if(countOkay===false){
+    const expectedCount=expected.length===1?dateRowsCount(expected[0]):expected.join(" или ")+" строки дат";
+    lines.push(`На этикетке ${dateRowsCount(rows.length)}; норма зоны — ${expectedCount}.`);
+  }else if(datesValid&&dateStructureBad){
+    lines.push(!ordered?"Нарушен порядок дат.":!startsBeforeNow?"Начальная дата ещё не наступила.":"Проверьте соответствие строк дат.");
+  }else if(!datesValid&&rows.length){
+    lines.push("Не удалось подтвердить все даты. Переснимите этикетку крупно.");
+  }else if(!expected){
+    lines.push("Норма дат для этой зоны не задана.");
   }
-  if(uniqueCandidates.length){
-    const text=uniqueCandidates.map(tempRangeText).join(" / ");
-    const prefix=temperatureConfirmed?"":"Предварительно: ";
-    if(r.zoneTemp){
-      const comparisons=uniqueCandidates.map(range=>`${tempRangeText(range)} — ${temperatureRelation(range,r.zoneTemp)}`);
-      lines.push(`${prefix}Температура этикетки ${comparisons.join(" / ")} (норма зоны ${esc(tempRangeText(r.zoneTemp))}).`);
-    }else{
-      lines.push(`${prefix}Температура этикетки ${text}; норма зоны не задана.`);
-    }
-  }else{
-    lines.push("Температура этикетки не распознана.");
+
+  if(temperatureBad){
+    const range=uniqueCandidates[0];
+    const status=temperatureConfirmed?"не соответствует":"может не соответствовать";
+    lines.push(`Режим ${esc(tempRangeText(range))} ${status} зоне (норма ${esc(tempRangeText(r.zoneTemp))}).`);
+  }else if(temperatureDisputed){
+    lines.push("Температурный режим на этикетке не подтверждён.");
+  }else if(!uniqueCandidates.length){
+    lines.push("Температурный режим на этикетке не распознан.");
+  }else if(!r.zoneTemp){
+    lines.push("Норма температуры для этой зоны не задана.");
   }
-  if(typeof r.measuredTemp==="number"){
-    const labelOkay=r.expectedTemp?r.measuredTemp>=r.expectedTemp.min&&r.measuredTemp<=r.expectedTemp.max:null;
-    const zoneOkay=r.zoneTemp?r.measuredTemp>=r.zoneTemp.min&&r.measuredTemp<=r.zoneTemp.max:null;
-    const actualOkay=labelOkay!==false&&zoneOkay!==false;
-    lines.push(`Фактическая температура ${r.measuredTemp} °C — ${actualOkay?"в норме":"не в норме"}.`);
-  }else{
-    lines.push("Фактическую температуру проверьте термометром.");
+  if(measuredBad&&!uncertain)lines.push(`Температура продукта ${r.measuredTemp} °C — вне нормы.`);
+  if(productMismatch)lines.push(uncertain?"Сверьте, соответствует ли этикетка продукту на фото.":"Этикетка не соответствует продукту на фото.");
+  if(zoneMismatch)lines.push(uncertain?"Сверьте зону размещения продукта.":"Продукт находится не в проверяемой зоне.");
+  if(thawMismatch){
+    lines.push(/рабочей линии/i.test(issue)
+      ?"Продукт на рабочей линии до окончания дефростации."
+      :"Дефростация не завершена; проверьте, допустимо ли хранение в этой зоне.");
   }
-  if(uncertain){
-    const issue=String(r.issue||"");
-    lines.push(/от одной модели/.test(issue)?"Одно чтение ИИ; для подтверждения переснимите этикетку крупно.":"Модели расходятся; переснимите этикетку крупно для подтверждения.");
-  }else if(r.status==="review"&&r.issue){
-    const reason=String(r.issue).split(";")[0].trim();
-    if(reason&&!/Фактическую температуру проверьте термометром/i.test(reason))lines.push("Проверить: "+esc(short(reason,120))+".");
+  if(r.zoneProductUnknown)lines.push("Назначение продукта для этой зоны не подтверждено.");
+  for(const warning of r.sauceWarnings||[])lines.push(esc(warning));
+  if(verdict==="ПРОВЕРИТЬ"&&r.productMatch!=="match"&&!productMismatch&&!uncertain&&dateConfirmed&&temperatureConfirmed)lines.push("Соответствие продукта маркировке не подтверждено.");
+  if(verdict==="ПРОВЕРИТЬ"&&!lines.slice(1).length)lines.push("Маркировка не подтверждена. Проверьте этикетку крупно.");
+  if(verdict==="ПРОВЕРИТЬ"&&uncertain&&!lines.some(line=>/Переснимите|переснимите/.test(line)))lines.push("Переснимите этикетку крупно.");
+  if(verdict==="НЕ ПРОХОДИТ"&&!dateStructureBad&&!expiryBad&&!temperatureBad&&!measuredBad&&!productMismatch&&!zoneMismatch&&!thawMismatch&&!(r.sauceWarnings?.length)){
+    const reason=issue.split(";")[0].trim();
+    lines.push(reason&&!/ИИ|модел/i.test(reason)?esc(short(reason,120)):"Проверьте маркировку.");
   }
   return lines;
 }
 
+function labelDisplayLines(r,tz,now) {
+  const disputedRead=r.status==="review"&&(UNCONFIRMED_LABEL_READ.test(String(r.issue||""))||/Не удалось подтвердить все строки дат|не подтверждено|не согласовано/i.test(String(r.issue||"")));
+  return labelAuditLines(r,tz,now,disputedRead);
+}
+
 export function displayLabel(r,tz,now=Date.now()) {
   const name=esc(r.name);
-  const disputedRead=r.status==="review"&&(UNCONFIRMED_LABEL_READ.test(String(r.issue||""))||/Не удалось подтвердить все строки дат/.test(String(r.issue||"")));
-  const audit=labelAuditLines(r,tz,now,disputedRead),verdict=audit.shift();
-  const icon=verdict==="НЕ В НОРМЕ"||r.status==="critical"?"🔴":verdict.includes("ПРЕДВАРИТЕЛЬНО")||verdict.includes("НЕЛЬЗЯ")||r.status==="review"?"🟠":r.alarm?.night?"🌙":r.alarm?"🟡":"🟢";
+  const audit=labelDisplayLines(r,tz,now),verdict=audit.shift();
+  const icon=verdict==="НЕ ПРОХОДИТ"?"🔴":verdict==="ПРОХОДИТ"?"🟢":"🟠";
+  if(verdict==="ПРОХОДИТ"&&audit.length===1)return `${icon} <b>${name}</b> — ПРОХОДИТ · ${audit[0].replace(/^Годен до /,"срок до ")}`;
   const lines=[`${icon} <b>${name}</b> — ${verdict}`];
-  if(r.sauce){
-    lines.push("Срок соуса — холодильник: "+(r.sauceColdExpires?esc(fmtDt(r.sauceColdExpires,tz)):"не подтверждён")+"; раскатка: "+(r.sauceWorkingExpires?esc(fmtDt(r.sauceWorkingExpires,tz)):"не подтверждена")+".");
-    for(const warning of r.sauceWarnings||[])lines.push("⚠️ "+esc(warning));
-  }
-  if(r.thawStatus==="pending"&&r.thawReady)lines.push("Дефростация до "+esc(fmtDt(r.thawReady,tz))+"; не использовать раньше.");
-  if(r.status==="critical"&&r.issue){
-    const reason=String(r.issue).split(";")[0].replace(/\. Убрать с линии\.$/,"");
-    lines.push(esc(short(reason,120))+".");
-  }
-  if(r.alarm)lines.push("Будильник: "+esc(fmtDt(r.alarm.remind,tz))+(r.alarm.night?" — ночной риск":"")+".");
   lines.push(...audit);
   return lines.join("\n");
 }
@@ -545,19 +534,15 @@ export async function finishLabelSession(ctx,run,index,item,call) {
     const zoneInfo=labelZone(item);
     const hours=await labelHours(ctx,run.chat_id);
     const results=photos.flatMap(p=>JSON.parse(p.result).map(i=>evaluateLabel(i,tz,now,zoneInfo,Date.parse(p.submitted_at)||now,hours,ctx.cfg.labelRemindMinutes)));
-    const critical=results.filter(r=>r.status==="critical"), review=results.filter(r=>r.status==="review"),
-      soon=results.filter(r=>r.alarm);
+    const decisions=results.map(r=>({result:r,verdict:labelDisplayLines(r,tz,now)[0]}));
+    const passed=decisions.filter(x=>x.verdict==="ПРОХОДИТ").map(x=>x.result);
+    const critical=decisions.filter(x=>x.verdict==="НЕ ПРОХОДИТ").map(x=>x.result);
+    const review=decisions.filter(x=>x.verdict==="ПРОВЕРИТЬ").map(x=>x.result);
+    const soon=results.filter(r=>r.alarm);
     const zone=short(zoneInfo.name,100);
-    const priority=LABEL_ZONE_RULES[zoneInfo.key]?.fefo?doughFefoPriority(results,tz,now,zoneInfo.key).slice(0,12):[];
     const thawNotices=results.filter(r=>r.thawNotice);
     const status=critical.length||review.length?"fail":"ok";
-    const thawed=results.filter(r=>r.thawStatus==="completed").length;
-    const note=`ИИ: ${zone} · 🔴 ${critical.length} · 🟠 ${review.length} · 🟡 ${soon.length} · фото ${photos.length}`+
-      (thawed?` · Дефростация по маркировке завершена: ${thawed}`:"")+
-      (thawNotices.length?` · Уведомления дефростации: ${thawNotices.length}`:"")+
-      (critical.length?" · "+critical.map(r=>r.name+": "+r.issue).join("; ").slice(0,180):"")+
-      (review.length?" · требуется ручная проверка":"")+
-      (priority.length?" · FEFO: "+priority.map(r=>r.name+" сначала "+fmtDt(r.first,tz)).join("; ").slice(0,300):"");
+    const note=`Маркировка: ${zone} · ✅ ${passed.length} · 🔴 ${critical.length} · 🟠 ${review.length}`;
     // Транзакция D1: результат, будильники и завершение сессии записываются вместе.
     const d1=ctx.db.d1;
     const stmts=[d1.prepare(`INSERT INTO checklist_checks(run_id,item_index,user_id,user_name,checked_at,result,note,photo_file_id)
@@ -579,10 +564,8 @@ export async function finishLabelSession(ctx,run,index,item,call) {
     stmts.push(d1.prepare("UPDATE label_sessions SET status='done' WHERE id=? AND status='finalizing'").bind(session.id));
     if(run.kind==="label_standalone") stmts.push(d1.prepare("UPDATE checklist_runs SET status='done', completed_at=?,completed_by_id=?,completed_by_name=? WHERE id=? AND status='open'").bind(nowIso(),call.from.id,fullName(call.from),run.id));
     await d1.batch(stmts);
-    const text=`🏷 <b>${esc(zone)}</b> · готово\n🔴 ${critical.length} · 🟠 ${review.length} · ⏰ ${soon.length} (ночь: ${soon.filter(r=>r.alarm.night).length})`+
-      (critical.length?"\nНарушения устранить.":"")+(review.length?"\nСверить маркировки.":"")+
-      (thawNotices.length?"\n🔵 Уведомления об окончании дефростации: "+thawNotices.length:"")+
-      (priority.length?(zoneInfo.key==="defrost"?"\nFEFO — ближайший срок (использовать после готовности):\n":"\nFEFO — сначала:\n")+priority.map(r=>esc(r.name)+" · "+esc(fmtDt(r.first,tz))).join("\n"):"");
+    const text=`🏷 <b>${esc(zone)}</b> · проверка завершена\n✅ Проходят: ${passed.length} · 🔴 Не проходят: ${critical.length} · 🟠 Проверить: ${review.length}`+
+      (critical.length?"\nУстраните отмеченные нарушения.":"")+(review.length?"\nПерепроверьте оранжевые маркировки.":"");
     if(session.prompt_id) await ctx.tg.edit(run.chat_id,session.prompt_id,text);
     await ctx.tg.answer(call.id,"Результаты сохранены.");
     return true;

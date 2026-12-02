@@ -20,7 +20,8 @@ test("тесто: диапазон, ручное извлечение, подт�
  assert.equal(three.alarm.night,false);
  assert.equal(three.status,"review");
  assert.equal(three.thawStatus,"completed");
- assert.match(displayLabel(three,tz,now),/ПРЕДВАРИТЕЛЬНО В НОРМЕ/);
+ assert.match(displayLabel(three,tz,now),/ПРОВЕРИТЬ/);
+ assert.doesNotMatch(displayLabel(three,tz,now),/завершена по маркировке|фактическая температура/i);
  assert.equal(run({dateRows:["02.12.26, 06:00","02.12.26, 12:00","02.12.26, 18:00"]}).status,"critical");
  assert.equal(run({dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}).status,"critical");
  assert.equal(labelZonePrompt(zone).includes("окончание дефростации"),true);

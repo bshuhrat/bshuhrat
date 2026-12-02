@@ -34,5 +34,5 @@ test("упаковка: приоритет FEFO только для одинак
  assert.equal(doughFefoPriority([a,c],tz,now,"packing").length,0);
  assert.equal(doughFefoPriority([a,{...b,productMatch:"unknown"}],tz,now,"packing").length,0);
  assert.equal(doughFefoPriority([a,{...b,dateRows:["x","y","z"]}],tz,now,"packing").length,0);
- assert.equal(displayLabel(a,tz,now).includes("FEFO"),true);
+ assert.doesNotMatch(displayLabel(a,tz,now),/FEFO/);
 });
