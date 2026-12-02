@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {collectLabelReads, readLabelImage, reconcileLabelReads} from "../src/reports.js";
-import {evaluateLabel, sessionButtons} from "../src/labels.js";
+import {evaluateLabel, displayLabel, sessionButtons} from "../src/labels.js";
 const a={name:"Томаты",state:"ok",unlabeledDates:true,dateRows:["01.12.26, 09:03","02.12.26, 03:03"],expires:"",thawStart:"",thawReady:"",temperature:"+2 +6",productMatch:"match",visibleProduct:"Томаты",observedZone:"topping",measuredTemp:5,temperatureSource:"storage"};
 test("independent reads agree on literal dates or reject",()=>{
  assert.equal(reconcileLabelReads([a],[{...a,dateRows:["2026-12-01 09:03","2026-12-02 03:03"]}]).length,1);
@@ -19,8 +19,19 @@ test("общие даты сохраняются при разном напис�
  assert.deepEqual(result.dateRows, first.dateRows);
  assert.equal(result.productMatch, "unknown");
  assert.equal(result.visibleProduct, "");
+ assert.equal(result.dateRowsAgreed,true);
+ assert.equal(result.expiryRowAgreed,true);
+ assert.equal(result.temperatureAgreed,true);
  assert.equal(reconcileLabelReads([first], [{...second, name:"Чикен ролл"}]), null);
  assert.equal(reconcileLabelReads([{...first, name:"Чизкейк"}], [second]), null);
+});
+test("температурный диапазон в конце названия не мешает сопоставить продукт",()=>{
+ const first={...a,name:"Томаты +2 +6",temperature:""},second={...a,name:"Томаты +7 +25",temperature:""};
+ const [result]=reconcileLabelReads([first],[second]);
+ assert.equal(result.name,"Томаты");
+ assert.equal(result.dateRowsAgreed,true);
+ assert.equal(result.temperatureAgreed,false);
+ assert.deepEqual(result.temperatureCandidates,["+2 +6","+7 +25"]);
 });
 
 test("совпадение дат у двух этикеток не используется для неясной привязки", () => {
@@ -48,6 +59,18 @@ test("расхождение в датах требует сверки даже 
  assert.equal(result.expires, null);
  assert.equal(result.alarm, null);
  assert.deepEqual(item.dateRows, first.dateRows);
+});
+test("спорный температурный режим показывает оба варианта, но не оценивает их как подтверждённые",async()=>{
+ const first={...a,temperature:"+2 +6"},second={...a,temperature:"+7 +25"};
+ const ctx={cfg:{aiModels:["first","second"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async model=>JSON.stringify({items:[model==="first"?first:second]})}};
+ const [item]=await readLabelImage(ctx,"photo","","");
+ assert.deepEqual(item.temperatureCandidates,["+2 +6","+7 +25"]);
+ assert.equal(item.temperatureAgreed,false);
+ assert.equal(item.temperature,"");
+ const result=evaluateLabel(item,"Europe/Moscow",Date.parse("2026-12-01T10:00:00Z"),{kind:"working",key:"topping"},Date.parse("2026-12-01T10:00:00Z"),null);
+ assert.equal(result.status,"review");
+ assert.equal(result.expectedTemp,null);
+ assert.match(displayLabel(result,"Europe/Moscow",Date.parse("2026-12-01T10:00:00Z")),/\+2…\+6 °C \/ \+7…\+25 °C/);
 });
 test("пропущенные необязательные поля не скрывают прочитанные даты", async () => {
  const minimal = {

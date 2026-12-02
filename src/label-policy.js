@@ -86,12 +86,12 @@ export function checkLabelEvidence(result,item,zone){
   if(zoneProductUnknown)reasons.push("Проверить ассортимент зоны");
   if(rule.withdrawal&&!isPizzaSauce(item.name))reasons.push("Проверить время извлечения из холодильника");
   if(fefoManual)reasons.push("Проверить порядок FEFO");
-  if(zoneTemp&&expected&&(expected.min>zoneTemp.max||expected.max<zoneTemp.min))
-   critical.push("Температура по маркировке несовместима с зоной "+range);
+  if(zoneTemp&&expected&&(expected.min<zoneTemp.min||expected.max>zoneTemp.max))
+   critical.push("Температурный режим по маркировке выходит за пределы зоны "+range);
   if(zoneTemp&&measured!==null&&(measured<zoneTemp.min||measured>zoneTemp.max))
    critical.push("Температура зоны вне "+range+": "+measured+" °C");
  }
- const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,zoneTemp,zoneDateCounts:rule?.dateCounts||null,fefoManual,withdrawalManual:!!rule?.withdrawal&&!isPizzaSauce(item.name),zoneProductUnknown,storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
+ const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedZone:zone.key||"unknown",expectedZoneName:ZONE_NAMES[zone.key]||null,expectedTemp:expected,zoneTemp,zoneDateCounts:rule?.dateCounts||null,fefoManual,withdrawalManual:!!rule?.withdrawal&&!isPizzaSauce(item.name),zoneProductUnknown,storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
  if(result.status==="critical")return {...extra,issue:[result.issue,...critical].filter(Boolean).join("; ")};
  if(critical.length)return {...extra,status:"critical",issue:critical.join("; ")};
  if(result.status==="review"||reasons.length)return {...extra,status:"review",issue:[result.issue,...reasons].filter(Boolean).join("; ")};

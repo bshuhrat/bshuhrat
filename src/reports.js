@@ -298,12 +298,12 @@ function labelEvidenceKey(item) {
 }
 
 export function labelReadKey(item) {
- return JSON.stringify([labelName(item.name), labelEvidenceKey(item)]);
+ return JSON.stringify([labelName(uncertainTemperature(item).name), labelEvidenceKey(item)]);
 }
 
 function compatibleLabelNames(first, second) {
- const a = labelName(first);
- const b = labelName(second);
+ const a = labelName(uncertainTemperature({name:first}).name);
+ const b = labelName(uncertainTemperature({name:second}).name);
  if (a === b) return a.length >= 4;
  const shorter = a.length <= b.length ? a : b;
  return shorter.split(" ").length >= 2 &&
@@ -311,15 +311,25 @@ function compatibleLabelNames(first, second) {
 }
 
 function mergeLabelReads(first, second) {
+ const firstCandidate=uncertainTemperature(first),secondCandidate=uncertainTemperature(second);
  const result = {...first};
- if (labelName(first.name) !== labelName(second.name)) {
-   result.name = labelName(first.name).length <= labelName(second.name).length
-     ? first.name : second.name;
+ if (labelName(firstCandidate.name) !== labelName(secondCandidate.name)) {
+   result.name = labelName(firstCandidate.name).length <= labelName(secondCandidate.name).length
+     ? firstCandidate.name : secondCandidate.name;
    result.productMatch = "unknown";
    result.visibleProduct = "";
+ }else{
+   result.name=firstCandidate.name;
  }
- if (String(first.temperature || "").replace(/\s+/g, "") !==
-     String(second.temperature || "").replace(/\s+/g, "")) result.temperature = "";
+ const firstTemp=labelTemperature(firstCandidate.value),secondTemp=labelTemperature(secondCandidate.value);
+ result.temperatureAgreed=!!firstTemp&&!!secondTemp&&firstTemp.min===secondTemp.min&&firstTemp.max===secondTemp.max;
+ result.temperatureCandidates=[...new Set([firstCandidate.value,secondCandidate.value].filter(Boolean))];
+ if(result.temperatureAgreed)result.temperature=firstCandidate.value;
+ else result.temperature="";
+ const firstRows=(first.dateRows||[]).slice(0,6).map(labelDate),secondRows=(second.dateRows||[]).slice(0,6).map(labelDate);
+ result.dateRowsAgreed=[2,3].includes(firstRows.length)&&firstRows.every(Boolean)&&JSON.stringify(firstRows)===JSON.stringify(secondRows);
+ const firstExpiry=(first.dateRows||[]).slice(0,6).at(-1),secondExpiry=(second.dateRows||[]).slice(0,6).at(-1);
+ result.expiryRowAgreed=!!firstExpiry&&!!secondExpiry&&labelDate(firstExpiry)===labelDate(secondExpiry);
  if (first.productMatch !== second.productMatch || first.visibleProduct !== second.visibleProduct) {
    result.productMatch = "unknown";
    result.visibleProduct = "";
@@ -390,7 +400,11 @@ function uncertainRead(alternatives) {
  const expiryRowAgreed=single.length>=2&&expiryRows.length===single.length&&expiryRows.every(row=>row===expiryRows[0]);
  const temperatures=single.map(uncertainTemperature).map(({value})=>labelTemperature(value)).filter(Boolean);
  const temperatureAgreed=single.length>=2&&temperatures.length===single.length&&temperatures.every(range=>range.min===temperatures[0].min&&range.max===temperatures[0].max);
- return [{name:candidate.name,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",expires:"",thawStart:"",thawReady:"",dateRows:Array.isArray(source.dateRows)?source.dateRows.slice(0,6):[],dateRowsAgreed,expiryRowAgreed,unlabeledDates:true,sauceLabels:[],temperature:candidate.value,temperatureAgreed,visibleProduct:"",productMatch:"unknown",observedZone:"unknown",measuredTemp:null,temperatureSource:"unknown",labelType:"unknown"}];
+ const temperatureCandidates=[...new Set(single.map(uncertainTemperature).map(({value})=>value).filter(Boolean))];
+ const issue=!reads.length?"Не удалось получить чтение этикетки от моделей. Проверьте фото вручную."
+  :single.length<2?"Чтение этикетки получено только от одной модели и не подтверждено. Проверьте вручную."
+  :"Модели не согласовали чтение этого фото. Переснимите или проверьте вручную.";
+ return [{name:candidate.name,state:"unclear",issue,expires:"",thawStart:"",thawReady:"",dateRows:Array.isArray(source.dateRows)?source.dateRows.slice(0,6):[],dateRowsAgreed,expiryRowAgreed,unlabeledDates:true,sauceLabels:[],temperature:candidate.value,temperatureCandidates,temperatureAgreed,visibleProduct:"",productMatch:"unknown",observedZone:"unknown",measuredTemp:null,temperatureSource:"unknown",labelType:"unknown"}];
 }
 export function partialLabelConsensus(reads){
  // Сохраняем совпавшие записи одной пары моделей с учётом количества.

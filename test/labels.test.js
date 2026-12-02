@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isLabelItem, labelExpiry, classifyLabel, labelZone, interpretLabelRows } from "../src/labels.js";
+import { isLabelItem, labelExpiry, classifyLabel, evaluateLabel, labelZone, interpretLabelRows } from "../src/labels.js";
 const tz="Europe/Moscow", now=Date.parse("2026-12-02T07:00:00Z");
 const item=(expires,state="ok")=>({name:"Соус",expires,state,issue:""});
 test("только маркировки открытия",()=>{
@@ -64,6 +64,14 @@ test("даты с реальных этикеток в формате ДД.ММ.
  assert.equal(labelExpiry("02.12.26, 03:03",tz,now).at,"2026-12-02T00:03:00Z");
  assert.equal(labelExpiry("30.11.26, 23:52",tz,now).at,"2026-11-30T20:52:00Z");
  assert.equal(labelExpiry("02.12.26, 23:52",tz,now).at,"2026-12-02T20:52:00Z");
+});
+test("подписанный срок сверяется с последней буквальной строкой и не ставит будильник при конфликте",()=>{
+ const signed={name:"Томаты",state:"ok",unlabeledDates:false,labelType:"working",dateRows:["01.12.26, 09:03","02.12.26, 03:03"],expires:"2026-12-03 03:03",temperature:"+2 +6",productMatch:"match",visibleProduct:"Томаты",observedZone:"topping",measuredTemp:4,temperatureSource:"storage"};
+ const result=evaluateLabel(signed,tz,now,{kind:"working",key:"topping"},now,null);
+ assert.equal(result.status,"review");
+ assert.equal(result.rowMappingConflict,true);
+ assert.equal(result.expires,null);
+ assert.equal(result.alarm,null);
 });
 
 const tomato={name:"Томаты свежие Локальный",dateRows:["01.12.26, 09:03","02.12.26, 03:03"],unlabeledDates:true,temperature:"+2 +6",state:"ok",issue:""};

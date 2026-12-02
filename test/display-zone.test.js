@@ -12,6 +12,7 @@ test("витрина: подтверждённый диапазон включи
  assert.equal(run({measuredTemp:6}).status,"soon");
  assert.equal(run({measuredTemp:1.9}).status,"critical");
  assert.equal(run({measuredTemp:6.1}).status,"critical");
+ assert.equal(run({temperature:"+1 +8",measuredTemp:4}).status,"critical","label range must fit fully within the zone even when the current reading is safe");
  assert.equal(run({temperature:"+1 +8",measuredTemp:7}).status,"critical");
  assert.equal(run({temperature:"+7 +25",measuredTemp:null}).status,"critical");
  assert.equal(run({temperature:"+3 +5",measuredTemp:6}).status,"critical");

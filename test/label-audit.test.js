@@ -19,6 +19,8 @@ test("частичное согласие сохраняет подтвержд�
  assert.equal(r.length,2);assert.equal(r[0].name,"Томаты");assert.equal(r[1].state,"unclear");assert.equal(r[1].expires,"");
  const one=partialLabelConsensus([[{...a,state:"violation",productMatch:"mismatch",measuredTemp:99}]])[0];
  assert.equal(one.state,"unclear");assert.equal(one.measuredTemp,null);assert.equal(one.productMatch,"unknown");
+ assert.match(one.issue,/только от одной модели/);
+ const none=partialLabelConsensus([])[0];assert.match(none.issue,/Не удалось получить чтение/);
 });
 test("при споре моделей сохраняет кандидаты дат и извлекает напечатанный температурный режим",()=>{
  const first={...a,name:"Торт Рикотта Глобус +2 +6",temperature:"",dateRows:["30.11.26, 18:38","01.12.26, 06:38","03.12.26, 18:38"]};
