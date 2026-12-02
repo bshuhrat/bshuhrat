@@ -2,7 +2,7 @@
 import { readLabelImage } from "./reports.js";
 import { DEFAULT_CHECKLIST_ITEMS } from "./default-checklist.js";
 import { isChatAdmin } from "./photofix.js";
-import { parseLabelHours, labelAlarmPlan, checkLabelEvidence, ZONE_NAMES, labelZonePrompt, LABEL_ZONE_RULES, isPizzaSauce } from "./label-policy.js";
+import { parseLabelHours, labelAlarmPlan, checkLabelEvidence, ZONE_NAMES, labelZonePrompt, LABEL_ZONE_RULES, isPizzaSauce, labelTemperature } from "./label-policy.js";
 import { esc, fmtDt, fullName, localParts, mention, nowIso, parseDeadline, threadOf } from "./utils.js";
 
 const SYSTEM = `Главная задача — прочитать текст наклеек, особенно все строки дат и времени. Найди на фото каждую отдельную этикетку/маркировку продукта; мысленно приблизь и выровняй наклонённую этикетку по её краям. Читай строки сверху вниз в ориентации стикера, а не всего кадра. Сначала считай название, режим температуры и все даты с этикетки; только затем заполняй сведения о продукте и зоне. Для каждой этикетки верни отдельный объект, кроме двух связанных этикеток пицца-соуса на раскатке (см. правила зоны). Не объединяй соседние этикетки и не приписывай дату одной этикетки другому продукту. name — название продукта, напечатанное на этикетке, максимально близко к оригиналу. visibleProduct — только то, что видно в ёмкости; если соответствие этикетки содержимому неочевидно, productMatch=unknown. Не подменяй неразборчивое название догадкой по виду продукта.
@@ -117,7 +117,9 @@ export function classifyLabel(item, tz, now=Date.now(), warnHours=4, zone={kind:
   const base={name,issue,expiryInferred:!!expiry?.inferred,expires:expiry?.at || null,thawReady:ready?.at||null,
     thawStart:start?.at||null,storageStart:storageStart?.at||null,labelType:type,schema:item?.schema||null,
     inferred:!!(expiry?.inferred||ready?.inferred||start?.inferred||storageStart?.inferred),
-    dateRows:Array.isArray(item?.dateRows)?item.dateRows:[],temperature:short(item?.temperature,40)};
+    dateRows:Array.isArray(item?.dateRows)?item.dateRows:[],temperature:short(item?.temperature,40),
+    dateRowsAgreed:item?.dateRowsAgreed===true,expiryRowAgreed:item?.expiryRowAgreed===true,
+    temperatureAgreed:item?.temperatureAgreed===true};
   const result=(status,reason=issue)=>({...base,status,issue:reason});
   if (item?.unlabeledDates===true) {
     // Неполные, нечитабельные или неизвестные форматы не считаются подтверждённым сроком списания.
@@ -212,8 +214,10 @@ export function evaluateLabel(item,tz,now,zone,observed,hours,leadMinutes=15) {
   const source=sauce?{...item,dateRows:info.working?.dateRows||[],unlabeledDates:true,expires:"",thawStart:"",thawReady:"",temperature:info.working?.temperature||"",state:info.working?item.state:item.state==="violation"?"violation":"unclear"}:item;
   const base=classifyLabel(source,tz,now,0,zone,observed);
   // Старые сохранённые результаты одного ИИ не подтверждают ни одного нарушения.
-  if(item.state==="unclear"&&/Даты не подтверждены двумя моделями|Модели не подтвердили маркировку/.test(item.issue||""))
-    return {...base,status:"review",alarm:null,thawNotice:null,productMatch:"unknown",observedZone:"unknown",measuredTemp:null,expectedTemp:null};
+  if(item.state==="unclear"&&/Даты не подтверждены двумя моделями|Модели не подтвердили маркировку/.test(item.issue||"")) {
+    const evidence=checkLabelEvidence(base,source,zone);
+    return {...evidence,status:"review",alarm:null,thawNotice:null,productMatch:"unknown",observedZone:"unknown",measuredTemp:null};
+  }
   let evidence=checkLabelEvidence(base,source,zone);
   if(sauce){
     const warnings=[];
@@ -343,6 +347,12 @@ export async function enqueueLabelPhoto(ctx,session,msg,fileId=null) {
   return !!(await ctx.db.one("SELECT id FROM label_photos WHERE session_id=? AND message_id=?",session.id,msg.message_id));
 }
 
+function tempRangeText(range) {
+  if(!range)return "";
+  const value=n=>n>0?"+"+n:String(n);
+  return (range.min===range.max?value(range.min):value(range.min)+"…"+value(range.max))+" °C";
+}
+
 export function displayLabel(r,tz,now=Date.now()) {
   const name=esc(r.name);
   const expired=!!r.expires && !r.expiryInferred && Date.parse(r.expires)<=now;
@@ -363,31 +373,71 @@ export function displayLabel(r,tz,now=Date.now()) {
   if(r.thawStatus==="completed") lines.push("✅ Дефростация завершена по маркировке"+(r.zoneDateCounts?.length===1&&r.zoneDateCounts[0]===3?". Проверить готовность.":""));
   else if(r.thawStatus==="unknown") lines.push("Проверить дефростацию");
   if(deadline&&!r.sauce) lines.push("Годен до: "+deadline+(r.inferred?" (сверить год)":""));
-  if(r.expectedTemp) lines.push("Хранить: "+r.expectedTemp.min+(r.expectedTemp.min===r.expectedTemp.max?"":"…"+r.expectedTemp.max)+" °C");
-  else if(r.zoneTemp) lines.push("Норма зоны: +"+r.zoneTemp.min+"…+"+r.zoneTemp.max+" °C");
+  const disputedRead=r.status==="review"&&/Не удалось подтвердить все строки дат|Даты не подтверждены двумя моделями/.test(String(r.issue||""));
+  if(r.expectedTemp&&!disputedRead) lines.push("Хранить: "+r.expectedTemp.min+(r.expectedTemp.min===r.expectedTemp.max?"":"…"+r.expectedTemp.max)+" °C");
+  else if(r.zoneTemp&&!disputedRead) lines.push("Норма зоны: +"+r.zoneTemp.min+"…+"+r.zoneTemp.max+" °C");
   if(r.status==="review"){
     const issue=String(r.issue||"");
     const unreadable=/Не удалось подтвердить все строки дат|Даты не подтверждены двумя моделями/.test(issue);
     if(unreadable){
       if(issue.includes("двумя моделями")){
         lines.push("Модели не согласовали чтение этого фото.");
-        const candidates=(r.dateRows||[]).filter(Boolean);
-        if(candidates.length)lines.push("Неподтверждённые строки: "+esc(candidates.join(" · ")));
       }else{
-        const rows=(r.dateRows||[]).filter(Boolean);
-        lines.push(rows.length?"Распознанные строки дат: "+esc(rows.join(" · ")):"Не все строки дат удалось прочитать.");
+        lines.push("Чтение маркировки не подтверждено.");
       }
+      lines.push("Соответствие этикетки продукту не подтверждено этим чтением.");
       const rows=r.dateRows||[];
-      if([2,3].includes(rows.length)){
+      const expected=r.zoneDateCounts;
+      const countOkay=expected?.includes(rows.length);
+      const expectedText=expected?.join(" или ");
+      lines.push(expectedText
+        ?`Проверка числа строк: ${rows.length}; норма зоны — ${expectedText}. ${countOkay?"Число подходит.":"Число не подходит."}`
+        :`Распознано строк дат: ${rows.length}; норма числа строк для зоны не задана.`);
+      if(rows.length){
+        const roles=rows.length===2?["Начало хранения","Срок годности"]:rows.length===3?["Начало дефростации","Окончание дефростации","Срок годности"]:[];
         const parsed=rows.map(row=>labelExpiry(row,tz,now));
-        const expiry=parsed.at(-1);
-        if(parsed.every(date=>date&&!date.inferred)&&expiry){
+        const list=rows.map((row,index)=>{
+          const role=roles[index]||`Строка ${index+1}`;
+          const raw=String(row||"").trim();
+          const date=parsed[index];
+          const expanded=date&&!date.inferred?` (${fmtDt(date.at,tz)})`:date?.inferred?" (год не указан)":"";
+          return `${index+1}. ${role}: ${raw?esc(raw):"не прочитана"}${expanded?esc(expanded):""}`;
+        });
+        lines.push((r.dateRowsAgreed?"Строки дат (модели согласны):":"Кандидаты строк дат (сверьте вручную):")+"\n"+list.join("\n"));
+        if([2,3].includes(rows.length)&&parsed.every(date=>date&&!date.inferred)){
+          const times=parsed.map(date=>Date.parse(date.at));
+          const ordered=times.every((time,index)=>index===0||time>times[index-1]);
+          const startsBeforeNow=times[0]<=now;
+          const confidence=r.dateRowsAgreed?"":"Предварительно: ";
+          lines.push(`${confidence}Порядок дат ${ordered?"хронологически верный":"нарушен"}${startsBeforeNow?"":"; первая дата ещё не наступила"}.`);
+          const expiry=parsed.at(-1);
           const date=esc(fmtDt(expiry.at,tz));
+          const prefix=r.expiryRowAgreed?"По согласованной последней строке":"Предварительно по последней строке";
           lines.push(Date.parse(expiry.at)<=now
-            ? `Предварительно: по последней строке срок, возможно, уже истёк (${date}).`
-            : `Предварительно: по последней строке срок ещё действует до ${date}.`);
-          lines.push("Дата не подтверждена моделями — сверьте её перед решением.");
+            ? `${prefix}: срок годности истёк ${date}.`
+            : `${prefix}: срок годности действует до ${date}.`);
+          if(!r.expiryRowAgreed)lines.push("Дата срока годности не подтверждена моделями — сверьте её перед решением.");
+        }else if([2,3].includes(rows.length)){
+          lines.push("Срок годности по последней строке не вычислен: проверьте дату и год.");
         }
+      }
+      const labelTemp=labelTemperature(r.temperature);
+      if(labelTemp){
+        const relation=r.zoneTemp
+          ? labelTemp.min>=r.zoneTemp.min&&labelTemp.max<=r.zoneTemp.max?"соответствует норме зоны"
+            :labelTemp.max<r.zoneTemp.min||labelTemp.min>r.zoneTemp.max?"не соответствует норме зоны":"частично выходит за норму зоны"
+          :"общая температурная норма зоны не задана";
+        lines.push(`${r.temperatureAgreed?"Температура на этикетке":"Предварительный режим на этикетке"}: ${tempRangeText(labelTemp)} — ${relation}.`);
+      }else{
+        lines.push("Температура на этикетке не распознана.");
+      }
+      if(r.zoneTemp)lines.push("Норма температуры зоны: "+esc(tempRangeText(r.zoneTemp))+".");
+      else lines.push("Для этой зоны общий диапазон температуры не задан; сверяйте условия по этикетке продукта.");
+      if(typeof r.measuredTemp==="number"){
+        const inRange=(!r.expectedTemp||(r.measuredTemp>=r.expectedTemp.min&&r.measuredTemp<=r.expectedTemp.max))&&(!r.zoneTemp||(r.measuredTemp>=r.zoneTemp.min&&r.measuredTemp<=r.zoneTemp.max));
+        lines.push(`Фактическая температура: ${r.measuredTemp} °C — ${inRange?"в допустимом диапазоне":"вне допустимого диапазона"}.`);
+      }else{
+        lines.push("Фактическую температуру по фото подтвердить нельзя; проверьте термометром.");
       }
       lines.push("Снимите одну этикетку крупно и отправьте JPG/PNG как файл без сжатия.");
     }else{
@@ -447,7 +497,7 @@ export async function processLabelJobs(ctx,photoId=null) {
     } catch {
       items=[{name:"Фото",state:"unclear",expires:"",issue:"ИИ недоступен или не распознал маркировку. Переснимите или проверьте вручную."}];
     }
-    const normalized=items.map(i=>({name:short(i.name),expires:short(i.expires,32),thawStart:short(i.thawStart,32),thawReady:short(i.thawReady,32),labelType:i.labelType||"unknown",dateRows:Array.isArray(i.dateRows)?i.dateRows.slice(0,6).map(d=>short(d,32)):[],unlabeledDates:i.unlabeledDates===true,sauceLabels:Array.isArray(i.sauceLabels)?i.sauceLabels.slice(0,3).map(l=>({role:l.role,dateRows:l.dateRows.slice(0,6).map(d=>short(d,32)),temperature:short(l.temperature,40)})):[],temperature:short(i.temperature,40),visibleProduct:short(i.visibleProduct,100),productMatch:i.productMatch||"unknown",observedZone:i.observedZone||"unknown",measuredTemp:i.measuredTemp??null,temperatureSource:i.temperatureSource||"unknown",state:i.state,issue:short(i.issue,160)}));
+    const normalized=items.map(i=>({name:short(i.name),expires:short(i.expires,32),thawStart:short(i.thawStart,32),thawReady:short(i.thawReady,32),labelType:i.labelType||"unknown",dateRows:Array.isArray(i.dateRows)?i.dateRows.slice(0,6).map(d=>short(d,32)):[],dateRowsAgreed:i.dateRowsAgreed===true,expiryRowAgreed:i.expiryRowAgreed===true,temperatureAgreed:i.temperatureAgreed===true,unlabeledDates:i.unlabeledDates===true,sauceLabels:Array.isArray(i.sauceLabels)?i.sauceLabels.slice(0,3).map(l=>({role:l.role,dateRows:l.dateRows.slice(0,6).map(d=>short(d,32)),temperature:short(l.temperature,40)})):[],temperature:short(i.temperature,40),visibleProduct:short(i.visibleProduct,100),productMatch:i.productMatch||"unknown",observedZone:i.observedZone||"unknown",measuredTemp:i.measuredTemp??null,temperatureSource:i.temperatureSource||"unknown",state:i.state,issue:short(i.issue,160)}));
     const saved=await ctx.db.run("UPDATE label_photos SET status='done',result=?,lease_until=NULL WHERE id=? AND status='processing' AND lease_until=?",JSON.stringify(normalized),job.id,lease);
     const session=await ctx.db.one("SELECT status FROM label_sessions WHERE id=?",job.session_id);
     if(!saved.changes || session?.status!=="active") return;

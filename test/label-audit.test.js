@@ -20,6 +20,19 @@ test("частичное согласие сохраняет подтвержд�
  const one=partialLabelConsensus([[{...a,state:"violation",productMatch:"mismatch",measuredTemp:99}]])[0];
  assert.equal(one.state,"unclear");assert.equal(one.measuredTemp,null);assert.equal(one.productMatch,"unknown");
 });
+test("при споре моделей сохраняет кандидаты дат и извлекает напечатанный температурный режим",()=>{
+ const first={...a,name:"Торт Рикотта Глобус +2 +6",temperature:"",dateRows:["30.11.26, 18:38","01.12.26, 06:38","03.12.26, 18:38"]};
+ const second={...first,dateRows:["30.11.26, 18:38","01.12.26, 06:38","04.12.26, 18:38"]};
+ const [uncertain]=partialLabelConsensus([[first],[second]]);
+ assert.equal(uncertain.state,"unclear");
+ assert.equal(uncertain.name,"Торт Рикотта Глобус");
+ assert.equal(uncertain.temperature,"+2 +6");
+ assert.equal(uncertain.temperatureAgreed,true);
+ assert.equal(uncertain.dateRowsAgreed,false);
+ assert.equal(uncertain.expiryRowAgreed,false);
+ assert.equal(uncertain.productMatch,"unknown");
+ assert.equal(uncertain.measuredTemp,null);
+});
 test("быстрые два ответа не запускают третий",async()=>{
  let n=0;const r=await collectLabelReads([1,2,3],async()=>{n++;return [a];},{hedgeMs:50,deadlineMs:100});
  assert.equal(n,2);assert.equal(r[0].name,a.name);

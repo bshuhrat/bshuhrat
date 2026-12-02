@@ -69,7 +69,7 @@ test("нечитаемая маркировка показывает распо�
   ];
   const result = evaluateLabel({...item, dateRows: rows}, tz, now, zone, now, hours);
   const message = displayLabel(result, tz, now);
-  assert.match(message, /Распознанные строки дат/);
+  assert.match(message, /Кандидаты строк дат/);
   assert.match(message, /02\.12\.26, 04:00/);
   assert.match(message, /отправьте JPG\/PNG как файл без сжатия/);
   assert.doesNotMatch(message, /Проверить: .*продукт, зону, температуру/);
@@ -84,6 +84,14 @@ test("при расхождении моделей объясняет, что и
   assert.match(message, /Снимите одну этикетку крупно/);
 });
 
+test("не угадывает норму количества дат, когда зона неизвестна",()=>{
+  const now=Date.parse("2026-12-01T10:00:00Z");
+  const result=evaluateLabel({...item,state:"unclear",dateRows:["30.11.26, 18:38","01.12.26, 06:38"],issue:"Даты не подтверждены двумя моделями."},tz,now,{kind:"unknown",key:"unknown"},now,hours);
+  const message=displayLabel(result,tz,now);
+  assert.match(message,/норма числа строк для зоны не задана/);
+  assert.doesNotMatch(message,/норма зоны — 2 или 3/);
+});
+
 test("предположенные даты при расхождении моделей видны только для ручной сверки", () => {
   const now=Date.parse("2026-12-02T00:04:00Z");
   const uncertain={...item,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите."};
@@ -92,7 +100,7 @@ test("предположенные даты при расхождении мод
   assert.equal(result.status,"review");
   assert.equal(result.expires,null);
   assert.equal(result.alarm,null);
-  assert.match(message,/Неподтверждённые строки/);
+  assert.match(message,/Кандидаты строк дат/);
   assert.match(message,/02\.12\.26, 03:03/);
   assert.doesNotMatch(message,/СРОЧНО СПИСАТЬ/);
 });
@@ -106,10 +114,15 @@ test("при разногласии моделей бот всё же сообщ
  assert.equal(result.status,"review");
  assert.equal(result.expires,null,"ambiguous OCR never enables alarms or a confirmed expiry");
  assert.equal(result.alarm,null);
- assert.match(message,/Предварительно: по последней строке срок ещё действует до 15\.12\.2026 00:38/);
- assert.match(message,/Дата не подтверждена моделями/);
+  assert.match(message,/Предварительно по последней строке: срок годности действует до 15\.12\.2026 00:38/);
+ assert.match(message,/Дата срока годности не подтверждена моделями/);
+  assert.match(message,/1\. Начало дефростации: 30\.11\.26, 18:38/);
+  assert.match(message,/3\. Срок годности: 15\.12\.26, 00:38/);
+  assert.match(message,/Порядок дат хронологически верный/);
+  assert.match(message,/Предварительный режим на этикетке: \+2…\+6 °C — соответствует норме зоны/);
+  assert.match(message,/Фактическую температуру по фото подтвердить нельзя; проверьте термометром/);
  assert.doesNotMatch(message,/СРОЧНО СПИСАТЬ/);
 
  const expired=evaluateLabel({...uncertain,dateRows:["29.11.26, 18:38","30.11.26, 00:38","01.12.26, 00:38"]},tz,now,zone,now,hours);
- assert.match(displayLabel(expired,tz,now),/возможно, уже истёк/);
+ assert.match(displayLabel(expired,tz,now),/срок годности истёк/);
 });

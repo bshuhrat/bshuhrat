@@ -3,6 +3,7 @@
 // потому что ответ ИИ может занимать дольше, чем Telegram ждёт ответа на вебхук.
 import { isChatAdmin } from "./photofix.js";
 import { esc, fullName, parseCommand, threadOf } from "./utils.js";
+import { labelTemperature } from "./label-policy.js";
 
 // Бесплатные модели Workers AI с поддержкой картинок (Kimi на бесплатном тарифе недоступен).
 // Список можно заменить переменной AI_MODELS (через запятую).
@@ -365,9 +366,31 @@ export function reconcileLabelReads(a, b) {
  const matches = matchedLabels(a, b);
  return matches.length === a.length ? matches : null;
 }
-function uncertainRead(items) {
- // Одиночный ответ не является доказательством даже для температуры или продукта.
- return (items?.length?items:[{name:"Фото"}]).map(i=>({name:i.name,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",expires:"",thawStart:"",thawReady:"",dateRows:Array.isArray(i.dateRows)?i.dateRows.slice(0,6):[],unlabeledDates:true,sauceLabels:[],temperature:"",visibleProduct:"",productMatch:"unknown",observedZone:"unknown",measuredTemp:null,temperatureSource:"unknown",labelType:"unknown"}));
+function uncertainTemperature(item) {
+ const explicit=String(item?.temperature||"").trim();
+ const name=String(item?.name||"Фото");
+ const match=name.match(/(?:^|\s)([+-]\d+(?:[.,]\d+)?)\s*(?:…|\.\.|–|—|-|\s)\s*([+-]\d+(?:[.,]\d+)?)\s*$/);
+ if(explicit){
+  const suffix=match&&labelTemperature(match[0].trim()),printed=labelTemperature(explicit);
+  return {value:explicit,name:suffix&&printed&&suffix.min===printed.min&&suffix.max===printed.max?name.slice(0,match.index).trim()||name:name};
+ }
+ if(!match||!labelTemperature(match[0].trim()))return {value:"",name};
+ return {value:match[0].trim(),name:name.slice(0,match.index).trim()||name};
+}
+function uncertainRead(alternatives) {
+ // Сохраняем один буквальный вариант для сверки, а согласие считаем только
+ // между независимыми ответами, каждый из которых нашёл одну этикетку.
+ const reads=(alternatives||[]).filter(read=>Array.isArray(read)&&read.length);
+ const single=reads.filter(read=>read.length===1).map(read=>read[0]);
+ const source=[...single].sort((a,b)=>(b.dateRows?.filter(Boolean).length||0)-(a.dateRows?.filter(Boolean).length||0))[0]||reads[0]?.[0]||{name:"Фото"};
+ const candidate=uncertainTemperature(source);
+ const rowValues=single.map(item=>(Array.isArray(item.dateRows)?item.dateRows:[]).slice(0,6).map(labelDate));
+ const dateRowsAgreed=rowValues.length>=2&&[2,3].includes(rowValues[0].length)&&rowValues[0].every(Boolean)&&rowValues.every(rows=>JSON.stringify(rows)===JSON.stringify(rowValues[0]));
+ const expiryRows=single.map(item=>(Array.isArray(item.dateRows)?item.dateRows:[]).slice(0,6).at(-1)).filter(Boolean).map(labelDate);
+ const expiryRowAgreed=single.length>=2&&expiryRows.length===single.length&&expiryRows.every(row=>row===expiryRows[0]);
+ const temperatures=single.map(uncertainTemperature).map(({value})=>labelTemperature(value)).filter(Boolean);
+ const temperatureAgreed=single.length>=2&&temperatures.length===single.length&&temperatures.every(range=>range.min===temperatures[0].min&&range.max===temperatures[0].max);
+ return [{name:candidate.name,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",expires:"",thawStart:"",thawReady:"",dateRows:Array.isArray(source.dateRows)?source.dateRows.slice(0,6):[],dateRowsAgreed,expiryRowAgreed,unlabeledDates:true,sauceLabels:[],temperature:candidate.value,temperatureAgreed,visibleProduct:"",productMatch:"unknown",observedZone:"unknown",measuredTemp:null,temperatureSource:"unknown",labelType:"unknown"}];
 }
 export function partialLabelConsensus(reads){
  // Сохраняем совпавшие записи одной пары моделей с учётом количества.
@@ -379,7 +402,7 @@ export function partialLabelConsensus(reads){
   const missing=Math.max(reads[a].length,reads[b].length)-matched.length;
   if(matched.length>best.length||(matched.length===best.length&&missing<remaining)){best=matched;remaining=missing;}
  }
- if(!best.length)return uncertainRead(reads.find(x=>x?.length));
+ if(!best.length)return uncertainRead(reads);
  return [...best,...(remaining?uncertainRead([{name:"Остальные маркировки ("+remaining+")"}]):[])];
 }
 export async function collectLabelReads(models,read,{hedgeMs=5000,deadlineMs=20000,refine=null,refineTimeoutMs=5000}={}){

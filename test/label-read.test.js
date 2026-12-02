@@ -44,7 +44,7 @@ test("расхождение в датах требует сверки даже 
  assert.equal(result.productMatch, "unknown");
  assert.equal(result.observedZone, "unknown");
  assert.equal(result.measuredTemp, null);
- assert.equal(result.expectedTemp, null);
+ assert.deepEqual(result.expectedTemp, {min:2,max:6}, "candidate label temperature is retained for a clearly qualified manual check");
  assert.equal(result.expires, null);
  assert.equal(result.alarm, null);
  assert.deepEqual(item.dateRows, first.dateRows);
