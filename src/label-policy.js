@@ -42,17 +42,18 @@ export const LABEL_ZONE_RULES={
  display:{products:["десерты","напитки","салаты","чикен роллы","другие продукты"],dateCounts:[2,3],temperature:{min:2,max:6},openList:true},
  cash_back:{products:["соусы","сиропы","кофе","корица"],dateCounts:[2],temperature:{min:2,max:27},openList:false},
  topping:{products:["мясные ингредиенты","курица","колбасные изделия","сыры","овощи","грибы","соусы","морепродукты","другие ингредиенты"],dateCounts:[2,3],temperature:{min:2,max:6},openList:true,recordThaw:true},
- dough:{products:["тесто 20 см","тесто 25 см","тесто 30 см","тесто 35 см","другие виды теста"],dateCounts:[2,3],temperature:{min:2,max:27},coldTemperature:{min:2,max:27},openList:true,fefo:true,withdrawal:true}
+ dough:{products:["тесто 20 см","тесто 25 см","тесто 30 см","тесто 35 см","другие виды теста","пицца-соус"],dateCounts:[2,3],temperature:{min:2,max:27},openList:true,fefo:true,withdrawal:true,recordThaw:true}
 };
 export function labelZonePrompt(zone){
  const rule=LABEL_ZONE_RULES[zone.key];
  if(!rule)return "";
- return "Зона: "+zone.name+". Подтверждённые продукты: "+rule.products.join(", ")+(rule.openList?". Это не закрытый список.":". Другие продукты требуют ручного подтверждения, не угадывай категорию.")+" Допустимо число дат: "+rule.dateCounts.join(" или ")+". Температура зоны +"+rule.temperature.min+"…+"+rule.temperature.max+" °C. Не подставляй этот диапазон вместо текста этикетки или показаний термометра; считывай только то, что видно. Не угадывай содержимое и не считай перечисленные продукты посторонними."+(rule.recordThaw?" Три даты: начало дефростации, окончание дефростации, окончание срока годности. Считай все строки буквально; физическую готовность по маркировке не определяй.":"")+(rule.fefo?" Тесто: считай маркировки каждого лотка. Не считай порядок использования по положению слева/справа. Не предполагай время извлечения из холодильника. Три неподписанные даты перепиши буквально, не интерпретируй как дефростацию.":"");
+ return "Зона: "+zone.name+". Подтверждённые продукты: "+rule.products.join(", ")+(rule.openList?". Это не закрытый список.":". Другие продукты требуют ручного подтверждения, не угадывай категорию.")+" Допустимо число дат: "+rule.dateCounts.join(" или ")+". Температура зоны +"+rule.temperature.min+"…+"+rule.temperature.max+" °C. Не подставляй этот диапазон вместо текста этикетки или показаний термометра; считывай только то, что видно. Не угадывай содержимое и не считай перечисленные продукты посторонними."+(rule.recordThaw?" Три даты: начало дефростации, окончание дефростации, окончание срока годности. Считай все строки буквально; физическую готовность по маркировке не определяй.":"")+(rule.fefo?" Тесто: считай маркировки каждого лотка. Не считай порядок использования по положению слева/справа. Не предполагай время извлечения из холодильника. На раскатке нет отдельного холодильника. Пицца-соус имеет две отдельные этикетки: для холодильника и для раскатки. Для одного видимого контейнера соуса верни одну запись с sauceLabels: массивом отдельных этикеток с полями role (cold/working/unknown), dateRows, temperature. Не объединяй даты разных этикеток. Роль только по однозначным признакам этикетки, иначе unknown. Не связывай этикетки разных контейнеров.":"");
 }
 // Опознаём только явно названные категории; неизвестный ассортимент не объявляем нарушением автоматически.
 export function cashBackProductKnown(name){
  return /(?:соус|сироп|кофе|кофей|кориц|cinnamon|coffee|syrup|sauce)/iu.test(String(name||""));
 }
+export function isPizzaSauce(name){return /(?:пицц[аы]?\s*[-– ]?\s*соус|соус\s+(?:для\s+)?пицц|pizza\s*[- ]?\s*sauce)/iu.test(String(name||""));}
 export function checkLabelEvidence(result,item,zone){
  const expected=labelTemperature(item.temperature),product=item.productMatch||"unknown",actualZone=item.observedZone||"unknown";
  const measured=typeof item.measuredTemp==="number"&&Number.isFinite(item.measuredTemp)&&["product","storage"].includes(item.temperatureSource)?item.measuredTemp:null;
@@ -71,14 +72,14 @@ export function checkLabelEvidence(result,item,zone){
   const range="+"+zoneTemp.min+"…+"+zoneTemp.max+" °C";
   if(!rule.dateCounts.includes(count))reasons.push(rule.dateCounts.length===1?"Нужны две читаемые даты":"Нужны две или три читаемые даты");
   if(zone.key==="cash_back"&&!cashBackProductKnown(item.name)&&!cashBackProductKnown(item.visibleProduct))reasons.push("Проверить ассортимент задней линии");
-  if(rule.withdrawal)reasons.push("Проверить время извлечения из холодильника");
-  if(rule.fefo)reasons.push("Проверить порядок FEFO");
+  if(rule.withdrawal&&!isPizzaSauce(item.name))reasons.push("Проверить время извлечения из холодильника");
+  if(rule.fefo&&!isPizzaSauce(item.name))reasons.push("Проверить порядок FEFO");
   if(expected&&(expected.min>zoneTemp.max||expected.max<zoneTemp.min))
    critical.push("Температура по маркировке несовместима с зоной "+range);
   if(measured!==null&&(measured<zoneTemp.min||measured>zoneTemp.max))
    critical.push("Температура зоны вне "+range+": "+measured+" °C");
  }
- const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,zoneTemp,zoneDateCounts:rule?.dateCounts||null,fefoManual:!!rule?.fefo,withdrawalManual:!!rule?.withdrawal,zoneProductUnknown:zone.key==="cash_back"&&!cashBackProductKnown(item.name)&&!cashBackProductKnown(item.visibleProduct),storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
+ const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,zoneTemp,zoneDateCounts:rule?.dateCounts||null,fefoManual:!!rule?.fefo&&!isPizzaSauce(item.name),withdrawalManual:!!rule?.withdrawal&&!isPizzaSauce(item.name),zoneProductUnknown:zone.key==="cash_back"&&!cashBackProductKnown(item.name)&&!cashBackProductKnown(item.visibleProduct),storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
  if(result.status==="critical"||critical.length)return {...extra,status:"critical",issue:[result.issue,...critical].filter(Boolean).join("; ")};
  if(result.status==="review"||reasons.length)return {...extra,status:"review",issue:[result.issue,...reasons].filter(Boolean).join("; ")};
  return extra;

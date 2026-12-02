@@ -277,7 +277,8 @@ function contestants(ctx) {
 export function labelReadKey(i) {
  const date=x=>String(x||"").trim().replace(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/,"$3.$2.$1 $4:$5").replace(/\b(\d{2})\.(\d{2})\.(\d{2})(?=,?\s)/g,"$1.$2.20$3").replace(/,\s*/g," ").replace(/\s+/g," ");
  const name=String(i.name||"").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
- return JSON.stringify([name,i.state,i.unlabeledDates,(i.dateRows||[]).map(date),date(i.expires),date(i.thawStart),date(i.thawReady)]);
+ const sauce=(i.sauceLabels||[]).map(l=>JSON.stringify([l.role,l.dateRows.map(date),String(l.temperature||"").replace(/\s+/g,"")])).sort();
+ return JSON.stringify([name,i.state,i.unlabeledDates,(i.dateRows||[]).map(date),date(i.expires),date(i.thawStart),date(i.thawReady),sauce]);
 }
 export function reconcileLabelReads(a,b) {
  if(!a?.length||!b?.length||a.length!==b.length)return null;
@@ -295,7 +296,7 @@ export function reconcileLabelReads(a,b) {
  return out;
 }
 function uncertainRead(items) {
- return (items?.length?items:[{name:"Фото"}]).map(i=>({...i,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",expires:"",thawStart:"",thawReady:"",dateRows:[],unlabeledDates:true}));
+ return (items?.length?items:[{name:"Фото"}]).map(i=>({...i,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",expires:"",thawStart:"",thawReady:"",dateRows:[],unlabeledDates:true,sauceLabels:[]}));
 }
 export async function readLabelImage(ctx,fileId,system,prompt) {
  const bytes=await ctx.tg.download(fileId);
@@ -312,6 +313,7 @@ export async function readLabelImage(ctx,fileId,system,prompt) {
             typeof i.thawStart === "string" && typeof i.thawReady === "string" &&
             Array.isArray(i.dateRows) && i.dateRows.length<=6 && i.dateRows.every(d=>typeof d==="string") &&
             typeof i.unlabeledDates==="boolean" && typeof i.temperature==="string" &&
+            (i.sauceLabels===undefined || (Array.isArray(i.sauceLabels)&&i.sauceLabels.length<=3&&i.sauceLabels.every(l=>l&&["cold","working","unknown"].includes(l.role)&&Array.isArray(l.dateRows)&&l.dateRows.length<=6&&l.dateRows.every(d=>typeof d==="string")&&typeof l.temperature==="string"))) &&
             typeof i.visibleProduct==="string" && ["match","mismatch","unknown"].includes(i.productMatch) &&
             ["display","cash_back","dough","topping","packing","defrost","prepared_storage","courier_fridge","unknown"].includes(i.observedZone) &&
             (i.measuredTemp===null || (typeof i.measuredTemp==="number" && Number.isFinite(i.measuredTemp))) &&

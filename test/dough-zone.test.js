@@ -5,8 +5,8 @@ import {evaluateLabel,doughFefoPriority,displayLabel} from "../src/labels.js";
 const tz="Europe/Moscow",now=Date.parse("2026-12-02T07:00:00Z"),hours=parseLabelHours("09:00 23:00"),zone={kind:"working",key:"dough",name:"Раскатка"};
 const item={name:"Тесто 25 см",dateRows:["02.12.26, 09:00","02.12.26, 18:00"],unlabeledDates:true,state:"ok",issue:"",temperature:"+2 +27",visibleProduct:"Тесто 25 см",productMatch:"match",observedZone:"dough",measuredTemp:20,temperatureSource:"storage"};
 const run=(patch={})=>evaluateLabel({...item,...patch},tz,now,zone,now,hours);
-test("тесто: диапазон, ручное извлечение, неподтверждённая схема трёх дат",()=>{
- assert.equal(LABEL_ZONE_RULES.dough.coldTemperature.max,27);
+test("тесто: диапазон, ручное извлечение, подтверждённая схема трёх дат",()=>{
+ assert.equal(LABEL_ZONE_RULES.dough.coldTemperature,undefined);
  assert.equal(run().status,"review");
  assert.equal(run().alarm.night,false);
  assert.equal(run().withdrawalManual,true);
@@ -16,12 +16,14 @@ test("тесто: диапазон, ручное извлечение, непо�
  assert.equal(run({measuredTemp:27.1}).status,"critical");
  assert.equal(run({temperature:"+2 +6",measuredTemp:20}).status,"critical");
  const three=run({dateRows:["02.12.26, 06:00","02.12.26, 09:00","02.12.26, 18:00"]});
- assert.equal(three.expires,null);
- assert.equal(three.alarm,null);
+ assert.equal(three.expires,"2026-12-02T15:00:00Z");
+ assert.equal(three.alarm.night,false);
  assert.equal(three.status,"review");
- assert.equal(displayLabel(three,tz,now).includes("Уточнить значение 3 дат"),true);
+ assert.equal(three.thawStatus,"completed");
+ assert.equal(displayLabel(three,tz,now).includes("Дефростация завершена"),true);
+ assert.equal(run({dateRows:["02.12.26, 06:00","02.12.26, 12:00","02.12.26, 18:00"]}).status,"critical");
  assert.equal(run({dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}).status,"critical");
- assert.equal(labelZonePrompt(zone).includes("не интерпретируй как дефростацию"),true);
+ assert.equal(labelZonePrompt(zone).includes("окончание дефростации"),true);
 });
 test("FEFO сравнивает только подтверждённые сроки одинакового вида и размера",()=>{
  const a=run(),b=run({dateRows:["02.12.26, 09:00","02.12.26, 15:00"]});
