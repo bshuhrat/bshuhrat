@@ -334,6 +334,7 @@ export function displayLabel(r,tz,now=Date.now()) {
     for(const warning of r.sauceWarnings||[])lines.push("⚠️ "+esc(warning));
   }
   if(r.thawStatus==="pending"&&r.thawNotice) lines.push("🔵 Дефростация до: "+esc(fmtDt(r.thawNotice.readyAt,tz)));
+  else if(r.thawStatus==="pending"&&r.thawReady) lines.push("Дефростация до: "+esc(fmtDt(r.thawReady,tz))+". Не использовать до готовности.");
   if(r.thawStatus==="completed") lines.push("✅ Дефростация завершена по маркировке"+(r.zoneDateCounts?.length===1&&r.zoneDateCounts[0]===3?". Проверить готовность.":""));
   else if(r.thawStatus==="unknown") lines.push("Проверить дефростацию");
   if(deadline&&!r.sauce) lines.push("Годен до: "+deadline+(r.inferred?" (сверить год)":""));
@@ -363,7 +364,7 @@ export function doughFefoPriority(results,tz,now=Date.now(),zoneKey="dough") {
   const groups=new Map();
   for(const r of results){
     const size=String(r.name||"").match(/(?:^|[^\d])(20|25|30|35)\s*(?:см|cm)(?![\p{L}\d])/iu);
-    if((zoneKey==="dough"&&!size)||(zoneKey==="packing"&&(r.zoneProductUnknown||r.dateRows?.length!==2||r.productMatch!=="match"))||(zoneKey==="defrost"&&(r.dateRows?.length!==3||r.productMatch!=="match"||!["pending","completed"].includes(r.thawStatus)))||!r.expires||!Number.isFinite(Date.parse(r.expires))||Date.parse(r.expires)<=now||r.inferred||r.status==="critical")continue;
+    if((zoneKey==="dough"&&!size)||(zoneKey==="packing"&&(r.zoneProductUnknown||r.dateRows?.length!==2||r.productMatch!=="match"))||(zoneKey==="defrost"&&(r.dateRows?.length!==3||r.productMatch!=="match"||!["pending","completed"].includes(r.thawStatus)))||(zoneKey==="prepared_storage"&&(![2,3].includes(r.dateRows?.length)||r.productMatch!=="match"||(r.dateRows.length===3&&r.thawStatus!=="completed")))||!r.expires||!Number.isFinite(Date.parse(r.expires))||Date.parse(r.expires)<=now||r.inferred||r.status==="critical")continue;
     const key=String(r.name).toLowerCase().replace(/\s+/g," ").trim();
     if(!groups.has(key))groups.set(key,[]);
     groups.get(key).push(r);
