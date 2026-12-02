@@ -1,5 +1,6 @@
 // Проверка маркировок открытия. ИИ читает фото; сроки сравнивает код, а не модель.
 import { readLabelImage } from "./reports.js";
+import { DEFAULT_CHECKLIST_ITEMS } from "./default-checklist.js";
 import { isChatAdmin } from "./photofix.js";
 import { parseLabelHours, labelAlarmPlan, checkLabelEvidence, ZONE_NAMES } from "./label-policy.js";
 import { esc, fmtDt, fullName, localParts, mention, nowIso, parseDeadline, threadOf } from "./utils.js";
@@ -21,7 +22,7 @@ const alarmButtons = id => ({inline_keyboard:[[
 ]]});
 
 export function isLabelItem(run, item) {
-  return run.kind === "opening" && /маркировк/i.test(item?.text || "");
+  return ["opening","label_standalone"].includes(run.kind) && /маркировк/i.test(item?.text || "");
 }
 
 // Определяем точную зону по самому пункту, а не по общему названию раздела.
@@ -176,6 +177,46 @@ export function evaluateLabel(item,tz,now,zone,observed,hours,leadMinutes=15) {
   return {...evidence,status:evidence.status==="ok"&&alarm?"soon":evidence.status,alarm};
 }
 
+// Самостоятельная проверка не изменяет чек-лист открытия.
+export function isStandaloneLabelTrigger(text) {
+  return /^\s*проверка\s+маркировки[.!]?\s*$/iu.test(String(text||""));
+}
+export function standaloneLabelZones() {
+  const unique=new Map();
+  for(const item of DEFAULT_CHECKLIST_ITEMS) {
+    if(!isLabelItem({kind:"opening"},item)) continue;
+    const zone=labelZone(item);
+    if(zone.key!=="unknown") unique.set(zone.key,{item,zone});
+  }
+  return [...unique.values()];
+}
+export async function handleStandaloneLabelTrigger(ctx,msg) {
+  if(!isStandaloneLabelTrigger(msg.text)) return false;
+  if(!ctx.ai&&!ctx.cfg.geminiKey) {await ctx.tg.reply(msg,"ИИ недоступен.");return true;}
+  const rows=standaloneLabelZones().map(({zone})=>[{text:zone.name,callback_data:`lz:${msg.from.id}:${zone.key}`}]);
+  await ctx.tg.send(msg.chat.id,"🏷 <b>Проверка маркировки</b>\nВыберите зону.",{thread:threadOf(msg),replyTo:msg.message_id,markup:{inline_keyboard:rows}});
+  return true;
+}
+export async function onStandaloneLabelZone(ctx,call) {
+  const [,owner,key]=call.data.split(":");
+  if(String(call.from.id)!==owner) {await ctx.tg.answer(call.id,"Выберите зону в своей проверке.",true);return;}
+  if(ctx.cfg.groupId && call.message.chat.id!==ctx.cfg.groupId) {await ctx.tg.answer(call.id,"Группа не подключена.",true);return;}
+  const choice=standaloneLabelZones().find(x=>x.zone.key===key);
+  if(!choice) {await ctx.tg.answer(call.id,"Зона не найдена.",true);return;}
+  if(!ctx.ai&&!ctx.cfg.geminiKey) {await ctx.tg.answer(call.id,"ИИ недоступен.",true);return;}
+  const chat=call.message.chat.id, thread=threadOf(call.message), now=nowIso();
+  // Служебный run отдельного типа, одна запись на сообщение выбора. Не публикуется по расписанию.
+  const keyDate=`label:${chat}:${call.message.message_id}`;
+  const result=await ctx.db.run(`INSERT OR IGNORE INTO checklist_runs(template_id,chat_id,thread_id,kind,title,local_date,items,status,message_id,created_at,due_at,reminded)
+    VALUES(0,?,?,'label_standalone','Проверка маркировки',?,?,'open',?,?,?,1)`,
+    chat,thread,keyDate,JSON.stringify([choice.item]),call.message.message_id,now,now);
+  if(!result.changes) {await ctx.tg.answer(call.id,"Проверка уже запущена. Для новой напишите «Проверка маркировки».",true);return;}
+  const run=await ctx.db.getChecklistRun(result.lastId);
+  await startLabelSession(ctx,run,0,choice.item,call);
+  // Если отправка не удалась, не оставляем служебный обход активным.
+  if(!(await activeLabelSession(ctx,run.id,0))) await ctx.db.cancelChecklistRun(run.id);
+}
+
 export function activeLabelSession(ctx,runId,index) {
   return ctx.db.one("SELECT * FROM label_sessions WHERE run_id=? AND item_index=? AND status IN ('active','finalizing')",runId,index);
 }
@@ -206,6 +247,7 @@ export async function cancelLabelSession(ctx,run,index,call) {
     await ctx.tg.answer(call.id,"Отменить может только участник, начавший проверку.",true);return;
   }
   await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=? AND status='active'",session.id);
+  if(run.kind==="label_standalone") await ctx.db.cancelChecklistRun(run.id);
   if(session.prompt_id) await ctx.tg.edit(run.chat_id,session.prompt_id,"↩️ Проверка отменена. Запустите её заново или проверьте маркировки вручную.");
   await ctx.tg.answer(call.id,"Проверка отменена.");
 }
@@ -330,6 +372,7 @@ export async function finishLabelSession(ctx,run,index,item,call) {
         .bind(run.id,index,run.chat_id,run.thread_id,zone,JSON.stringify(alarms)));
     }
     stmts.push(d1.prepare("UPDATE label_sessions SET status='done' WHERE id=? AND status='finalizing'").bind(session.id));
+    if(run.kind==="label_standalone") stmts.push(d1.prepare("UPDATE checklist_runs SET status='done', completed_at=?,completed_by_id=?,completed_by_name=? WHERE id=? AND status='open'").bind(nowIso(),call.from.id,fullName(call.from),run.id));
     await d1.batch(stmts);
     const text=`🏷 <b>${esc(zone)}</b> · готово\n🔴 ${critical.length} · 🟠 ${review.length} · ⏰ ${soon.length} (ночь: ${soon.filter(r=>r.alarm.night).length})`+
       (critical.length?"\nНарушения устранить.":"")+(review.length?"\nСверить маркировки.":"");

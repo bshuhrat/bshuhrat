@@ -476,6 +476,12 @@ export async function onChecklistButton(ctx, call) {
   const validIndex = Number.isInteger(index) && index >= 0 && index < items.length;
   const p = validIndex ? parseItem(items[index]) : null;
 
+  if(run.kind==="label_standalone") {
+    if(!validIndex || !["lf","lc"].includes(action) || !isLabelItem(run,p)) {await ctx.tg.answer(call.id,"Действие недоступно.",true);return;}
+    if(action==="lc") await cancelLabelSession(ctx,run,index,call);
+    else await finishLabelSession(ctx,run,index,p,call);
+    return;
+  }
   if (action === "sec") {
     await render(ctx, run, "sections");
     await ctx.tg.answer(call.id);
