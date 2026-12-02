@@ -107,3 +107,24 @@ test("продукт на рабочей линии до окончания де
  assert.match(message,/НЕ ПРОХОДИТ/);
  assert.match(message,/Продукт на рабочей линии до окончания дефростации/);
 });
+test("читаемая этикетка проходит без видимого содержимого, оборудования и термометра",()=>{
+ const photo={...confirmed,productMatch:"unknown",visibleProduct:"",observedZone:"unknown",measuredTemp:null,temperatureSource:"unknown"};
+ const message=check(photo);
+ assert.match(message,/^🟢.*ПРОХОДИТ/);
+ assert.doesNotMatch(message,/ПРОВЕРИТЬ|термометр|содержим/i);
+});
+test("подтверждённое несоответствие продукта нельзя скрыть послаблением для упаковки",()=>{
+ const message=check({...confirmed,productMatch:"mismatch",visibleProduct:"Сыр"});
+ assert.match(message,/🔴.*НЕ ПРОХОДИТ/);
+ assert.match(message,/Этикетка не соответствует продукту/);
+});
+test("незавершённая дефростация в зоне хранения не даёт зелёный статус",()=>{
+ const at=Date.parse("2026-12-02T00:04:00Z");
+ const photo={...confirmed,observedZone:"prepared_storage",dateRows:["02.12.26, 01:00","02.12.26, 06:00","03.12.26, 03:03"]};
+ const message=check(photo,at,{kind:"storage",key:"prepared_storage"});
+ assert.doesNotMatch(message,/🟢/);
+ assert.match(message,/Дефростация не завершена/);
+});
+test("прочитанные даты без названия не превращают неизвестную этикетку в норму",()=>{
+ assert.doesNotMatch(check({...confirmed,name:"Фото",productMatch:"unknown",visibleProduct:""}),/🟢/);
+});

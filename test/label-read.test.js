@@ -122,7 +122,10 @@ test("спорные даты получают OCR-перепроверку, п�
   ai:{run:async(model,{messages})=>{
    const count=(calls.get(model)||0)+1;calls.set(model,count);
    const focused=messages[0].content.includes("только этикетки");
-   if(focused)assert.match(messages[1].content[0].text,/Кандидаты независимых чтений/);
+   if(focused){
+    assert.match(messages[1].content[0].text,/Заново прочитай оригинальное фото/);
+    assert.doesNotMatch(messages[1].content[0].text,/Кандидаты|01\.12\.26|02\.12\.26/);
+   }
    const item=model==="first"&&count===1?first:second;
    return JSON.stringify({items:[item]});
   }},
@@ -144,4 +147,118 @@ test("согласованные независимые чтения не зап
 test("upload button is optional secure mini app or chat fallback",()=>{
  assert.equal(sessionButtons({cfg:{labelMiniApp:true,botUsername:"MyBot"}},1,0,5).inline_keyboard[0][0].url,"https://t.me/MyBot?startapp=label_5");
  assert.equal(sessionButtons({cfg:{}},1,0,5).inline_keyboard[0][0].callback_data,"lu:5");
+});
+
+test("один доступный провайдер перепроверяет исходное фото без своего ответа в подсказке",async()=>{
+ let calls=0;
+ const label={...a,productMatch:"unknown",visibleProduct:"",observedZone:"unknown",measuredTemp:null};
+ const ctx={cfg:{aiModels:["only"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async(model,{messages})=>{
+  calls++;
+  if(calls===2)assert.doesNotMatch(messages[1].content[0].text,/01\.12\.26|02\.12\.26|Кандидаты/);
+  return JSON.stringify({items:[label]});
+ }}};
+ const [read]=await readLabelImage(ctx,"photo","","Фото этикетки");
+ const at=Date.parse("2026-12-01T10:00:00Z"),result=evaluateLabel(read,"Europe/Moscow",at,{kind:"working",key:"topping"},at,null);
+ assert.equal(calls,2);
+ assert.equal(read.state,"ok");
+ assert.equal(read.dateRowsAgreed,true);
+ assert.equal(read.temperatureAgreed,true);
+ assert.match(displayLabel(result,"Europe/Moscow",at),/🟢.*ПРОХОДИТ/);
+});
+test("ошибка первого провайдера не мешает перепроверить ответ доступного",async()=>{
+ const calls=[];
+ const ctx={cfg:{aiModels:["broken","available"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async model=>{
+  calls.push(model);
+  return model==="broken"?"not JSON":JSON.stringify({items:[a]});
+ }}};
+ const [read]=await readLabelImage(ctx,"photo","","");
+ assert.deepEqual(calls,["broken","available","available"]);
+ assert.equal(read.dateRowsAgreed,true);
+});
+test("разные ответы одного провайдера не становятся подтверждением",async()=>{
+ let calls=0;
+ const ctx={cfg:{aiModels:["only"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async()=>{
+  const item=++calls===1?a:{...a,dateRows:[a.dateRows[0],"03.12.26, 03:03"]};
+  return JSON.stringify({items:[item]});
+ }}};
+ const [read]=await readLabelImage(ctx,"photo","","");
+ assert.equal(calls,2);
+ assert.equal(read.state,"unclear");
+ assert.equal(read.expiryRowAgreed,false);
+});
+test("отказ перепроверки не подтверждает единственное чтение",async()=>{
+ const result=await collectLabelReads([1],async()=>[a],{deadlineMs:100,refineTimeoutMs:5,refine:async()=>new Promise(()=>{})});
+ assert.equal(result[0].state,"unclear");
+ assert.equal(result[0].dateRowsAgreed,false);
+});
+test("совпавшие даты с разными эквивалентными служебными полями принимаются",()=>{
+ const labeled={...a,unlabeledDates:false,labelType:"working",expires:"2026-12-02 03:03"};
+ const [result]=reconcileLabelReads([a],[labeled]);
+ assert.equal(result.dateRowsAgreed,true);
+ assert.equal(result.expiryRowAgreed,true);
+ assert.equal(reconcileLabelReads([a],[{...labeled,expires:"2026-12-01 09:03"}]),null);
+});
+test("спорный температурный режим получает автоматическую перепроверку",async()=>{
+ let firstCalls=0;
+ const ctx={cfg:{aiModels:["first","second"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async model=>{
+  const item=model==="first"&&++firstCalls===1?{...a,temperature:"+7 +25"}:a;
+  return JSON.stringify({items:[item]});
+ }}};
+ const [read]=await readLabelImage(ctx,"photo","","");
+ assert.equal(firstCalls,2);
+ assert.equal(read.temperatureAgreed,true);
+ assert.equal(read.temperature,"+2 +6");
+});
+test("согласие по датам не скрывает разногласие о продукте или нечитаемость",()=>{
+ const [conflict]=reconcileLabelReads([a],[{...a,productMatch:"mismatch",visibleProduct:"Сыр"}]);
+ assert.equal(conflict.state,"unclear");
+ const [mismatch]=reconcileLabelReads([{...a,name:"Томаты свежие",productMatch:"mismatch"}],[{...a,productMatch:"mismatch",name:"Томаты свежие поставщик"}]);
+ assert.equal(mismatch.productMatch,"mismatch");
+ const at=Date.parse("2026-12-01T10:00:00Z"),result=evaluateLabel(conflict,"Europe/Moscow",at,{kind:"working",key:"topping"},at,null);
+ assert.doesNotMatch(displayLabel(result,"Europe/Moscow",at),/🟢/);
+});
+test("эквивалентные метаданные сохраняют вычисленный срок и будильник",()=>{
+ const labeled={...a,unlabeledDates:false,labelType:"working",expires:"2026-12-02 03:03"};
+ const missing={...a,unlabeledDates:false,labelType:"unknown",expires:""};
+ const [read]=reconcileLabelReads([missing],[labeled]);
+ const at=Date.parse("2026-12-01T22:00:00Z"),result=evaluateLabel(read,"Europe/Moscow",at,{kind:"working",key:"topping"},at,null);
+ assert.equal(result.expires,"2026-12-02T00:03:00Z");
+ assert.ok(result.alarm);
+ assert.match(displayLabel(result,"Europe/Moscow",at),/🟢.*ПРОХОДИТ/);
+});
+test("повтор одинаковой нечитаемой этикетки не даёт разрешения",async()=>{
+ const unclear={...a,state:"unclear",dateRows:["01.12.26, 09:03",""]};
+ const ctx={cfg:{aiModels:["only"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async()=>JSON.stringify({items:[unclear]})}};
+ const [read]=await readLabelImage(ctx,"photo","","");
+ assert.equal(read.state,"unclear");
+ assert.equal(read.dateRowsAgreed,false);
+});
+test("разные полные идентификаторы моделей с одинаковым коротким именем не сливаются",async()=>{
+ const calls=[];
+ const ctx={cfg:{aiModels:["vendor-a/vision","vendor-b/vision"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async model=>{calls.push(model);return JSON.stringify({items:[a]});}}};
+ await readLabelImage(ctx,"photo","","");
+ assert.deepEqual(calls,["vendor-a/vision","vendor-b/vision"]);
+});
+test("повторное совпадение не отменяет проверку календарной корректности даты",async()=>{
+ const invalid={...a,dateRows:["01.11.26, 09:03","31.11.26, 03:03"]};
+ const ctx={cfg:{aiModels:["only"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async()=>JSON.stringify({items:[invalid]})}};
+ const [read]=await readLabelImage(ctx,"photo","","");
+ const at=Date.parse("2026-11-02T10:00:00Z"),result=evaluateLabel(read,"Europe/Moscow",at,{kind:"working",key:"topping"},at,null);
+ assert.equal(result.expires,null);
+ assert.equal(result.alarm,null);
+ assert.doesNotMatch(displayLabel(result,"Europe/Moscow",at),/🟢/);
+});
+test("перепроверка одного сервиса сохраняет читаемую этикетку рядом со спорной",async()=>{
+ let calls=0;
+ const second={...a,name:"Лук",visibleProduct:"Лук"};
+ const ctx={cfg:{aiModels:["only"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async()=>{
+  const other=++calls===1?second:{...second,dateRows:[a.dateRows[0],"03.12.26, 03:03"]};
+  return JSON.stringify({items:[a,other]});
+ }}};
+ const reads=await readLabelImage(ctx,"photo","","");
+ assert.equal(reads.length,2);
+ assert.equal(reads[0].name,a.name);
+ assert.equal(reads[0].dateRowsAgreed,true);
+ assert.equal(reads[1].state,"unclear");
+ assert.match(reads[1].name,/Остальные маркировки \(1\)/);
 });

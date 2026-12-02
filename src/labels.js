@@ -115,7 +115,7 @@ export function classifyLabel(item, tz, now=Date.now(), warnHours=4, zone={kind:
   const readyMs=ready?Date.parse(ready.at):null, startMs=start?Date.parse(start.at):null;
   const storageMs=storageStart?Date.parse(storageStart.at):null;
   const type=item?.labelType || "unknown";
-  const base={name,issue,expiryInferred:!!expiry?.inferred,expires:expiry?.at || null,thawReady:ready?.at||null,
+  const base={name,issue,readingState:item?.state,expiryInferred:!!expiry?.inferred,expires:expiry?.at || null,thawReady:ready?.at||null,
     thawStart:start?.at||null,storageStart:storageStart?.at||null,labelType:type,schema:item?.schema||null,
     inferred:!!(expiry?.inferred||ready?.inferred||start?.inferred||storageStart?.inferred),
     dateRows:Array.isArray(item?.dateRows)?item.dateRows:[],temperature:short(item?.temperature,40),
@@ -396,11 +396,14 @@ function labelAuditLines(r,tz,now,uncertain=false) {
   const temperatureDisputed=uniqueCandidates.length>1;
   const measuredBad=typeof r.measuredTemp==="number"&&((r.expectedTemp&&(r.measuredTemp<r.expectedTemp.min||r.measuredTemp>r.expectedTemp.max))||(r.zoneTemp&&(r.measuredTemp<r.zoneTemp.min||r.measuredTemp>r.zoneTemp.max)));
   const productMismatch=r.productMatch==="mismatch";
-  const zoneMismatch=r.observedZone!=="unknown"&&r.expectedZone!=="unknown"&&r.observedZone!==r.expectedZone;
+  const namedLabel=!!r.name?.trim()&&!/^(?:фото|неопознанный продукт|неизвестный продукт|продукт)$/i.test(r.name.trim());
+  const zoneMismatch=!!r.observedZone&&!!r.expectedZone&&r.observedZone!=="unknown"&&r.expectedZone!=="unknown"&&r.observedZone!==r.expectedZone;
   const issue=String(r.issue||"");
   const thawMismatch=/Продукт на рабочей линии до окончания дефростации|Дефростация ещё не окончена; проверьте допустимость хранения/i.test(issue);
   const confirmedViolation=r.status==="critical"||!uncertain&&dateConfirmed&&dateStructureBad||!uncertain&&r.expiryRowAgreed===true&&expiryBad||temperatureConfirmed&&temperatureBad||!uncertain&&measuredBad||!uncertain&&productMismatch||!uncertain&&zoneMismatch;
-  const markingConfirmed=r.status!=="critical"&&dateStructureOkay&&expiryActive&&temperatureFits&&dateConfirmed&&temperatureConfirmed&&r.productMatch==="match"&&!productMismatch&&!zoneMismatch&&r.expectedZone!=="unknown"&&!r.zoneProductUnknown&&!r.rowMappingConflict&&!uncertain&&!(r.sauceWarnings?.length);
+  // This verdict covers the label. An opaque container or absent thermometer
+  // is not an OCR failure; an observed mismatch still blocks acceptance.
+  const markingConfirmed=namedLabel&&r.readingState==="ok"&&r.status!=="critical"&&dateStructureOkay&&expiryActive&&temperatureFits&&dateConfirmed&&temperatureConfirmed&&!productMismatch&&!zoneMismatch&&r.expectedZone!=="unknown"&&!r.zoneProductUnknown&&!r.rowMappingConflict&&!thawMismatch&&!uncertain&&!(r.sauceWarnings?.length);
   const verdict=confirmedViolation?"НЕ ПРОХОДИТ":markingConfirmed?"ПРОХОДИТ":"ПРОВЕРИТЬ";
   lines.push(verdict);
 
@@ -445,8 +448,8 @@ function labelAuditLines(r,tz,now,uncertain=false) {
       :"Дефростация не завершена; проверьте, допустимо ли хранение в этой зоне.");
   }
   if(r.zoneProductUnknown)lines.push("Назначение продукта для этой зоны не подтверждено.");
+  if(!namedLabel)lines.push("Название на этикетке не прочитано. Переснимите этикетку крупно.");
   for(const warning of r.sauceWarnings||[])lines.push(esc(warning));
-  if(verdict==="ПРОВЕРИТЬ"&&r.productMatch!=="match"&&!productMismatch&&!uncertain&&dateConfirmed&&temperatureConfirmed)lines.push("Соответствие продукта маркировке не подтверждено.");
   if(verdict==="ПРОВЕРИТЬ"&&!lines.slice(1).length)lines.push("Маркировка не подтверждена. Проверьте этикетку крупно.");
   if(verdict==="ПРОВЕРИТЬ"&&uncertain&&!lines.some(line=>/Переснимите|переснимите/.test(line)))lines.push("Переснимите этикетку крупно.");
   if(verdict==="НЕ ПРОХОДИТ"&&!dateStructureBad&&!expiryBad&&!temperatureBad&&!measuredBad&&!productMismatch&&!zoneMismatch&&!thawMismatch&&!(r.sauceWarnings?.length)){
@@ -457,7 +460,7 @@ function labelAuditLines(r,tz,now,uncertain=false) {
 }
 
 function labelDisplayLines(r,tz,now) {
-  const disputedRead=r.status==="review"&&(UNCONFIRMED_LABEL_READ.test(String(r.issue||""))||/Не удалось подтвердить все строки дат|не подтверждено|не согласовано/i.test(String(r.issue||"")));
+  const disputedRead=r.status==="review"&&(UNCONFIRMED_LABEL_READ.test(String(r.issue||""))||/Не удалось подтвердить все строки дат|^Маркировка не подтверждена/i.test(String(r.issue||"")));
   return labelAuditLines(r,tz,now,disputedRead);
 }
 
