@@ -364,20 +364,32 @@ export function displayLabel(r,tz,now=Date.now()) {
   if(r.expectedTemp) lines.push("Хранить: "+r.expectedTemp.min+(r.expectedTemp.min===r.expectedTemp.max?"":"…"+r.expectedTemp.max)+" °C");
   else if(r.zoneTemp) lines.push("Норма зоны: +"+r.zoneTemp.min+"…+"+r.zoneTemp.max+" °C");
   if(r.status==="review"){
-    const missing=[];
-    if(r.inferred) missing.push("год");
-    if(!r.expires || (r.zoneDateCounts&&!r.zoneDateCounts.includes(r.dateRows?.length))) missing.push(r.zoneDateCounts?.length===1?"маркировку ("+r.zoneDateCounts[0]+" даты)":"даты");
-    if(r.productMatch!=="match") missing.push("продукт");
-    if(r.zoneProductUnknown) missing.push("ассортимент зоны");
-    if(r.fefoManual) missing.push("FEFO");
-    if(r.withdrawalManual) missing.push("время извлечения");
-    if(r.observedZone==="unknown") missing.push("зону");
-    if(r.measuredTemp===null || !r.expectedTemp) missing.push("температуру");
-    const timing=/дефростац|размороз|размещени|маркировк/i.test(r.issue||"")&&!/продукта этикетке|зону подтвердите/i.test(r.issue||"")?String(r.issue).split(";")[0]:"";
-    if(r.fefoManual && r.dateRows?.length===3 && !r.expires) lines.push("Переснять 3 даты");
-    if(r.issue) lines.push(esc(short(r.issue,350)));
-    if(missing.length) lines.push("Проверить: "+missing.join(", "));
-    else if(!timing) lines.push("Проверить маркировку");
+    const issue=String(r.issue||"");
+    const unreadable=/Не удалось подтвердить все строки дат|Даты не подтверждены двумя моделями/.test(issue);
+    if(unreadable){
+      if(issue.includes("двумя моделями")){
+        lines.push("Модели не согласовали чтение этого фото.");
+      }else{
+        const rows=(r.dateRows||[]).filter(Boolean);
+        lines.push(rows.length?"Распознанные строки дат: "+esc(rows.join(" · ")):"Не все строки дат удалось прочитать.");
+      }
+      lines.push("Снимите одну этикетку крупно и отправьте JPG/PNG как файл без сжатия.");
+    }else{
+      const missing=[];
+      if(r.inferred) missing.push("год");
+      if(!r.expires || (r.zoneDateCounts&&!r.zoneDateCounts.includes(r.dateRows?.length))) missing.push(r.zoneDateCounts?.length===1?"маркировку ("+r.zoneDateCounts[0]+" даты)":"даты");
+      if(r.productMatch!=="match") missing.push("продукт");
+      if(r.zoneProductUnknown) missing.push("ассортимент зоны");
+      if(r.fefoManual) missing.push("FEFO");
+      if(r.withdrawalManual) missing.push("время извлечения");
+      if(r.observedZone==="unknown") missing.push("зону");
+      if(r.measuredTemp===null || !r.expectedTemp) missing.push("температуру");
+      const timing=/дефростац|размороз|размещени|маркировк/i.test(issue)&&!/продукта этикетке|зону подтвердите/i.test(issue)?issue.split(";")[0]:"";
+      if(r.fefoManual && r.dateRows?.length===3 && !r.expires) lines.push("Переснять 3 даты");
+      if(issue) lines.push(esc(short(issue,350)));
+      if(missing.length) lines.push("Проверить: "+missing.join(", "));
+      else if(!timing) lines.push("Проверить маркировку");
+    }
   }
   if(r.alarm) lines.push("⏰ "+esc(fmtDt(r.alarm.remind,tz))+(r.alarm.night?" — ночной риск":""));
   return lines.join("\n");

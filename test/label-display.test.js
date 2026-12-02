@@ -60,3 +60,26 @@ test("при видимом термометре бот уточняет, что
   assert.match(message, /Температурный режим на этикетке не распознан/);
   assert.doesNotMatch(message, /проверьте термометром/);
 });
+
+test("нечитаемая маркировка показывает распознанные строки и просит исходный крупный снимок", () => {
+  const now = Date.parse("2026-12-01T10:00:00Z");
+  const rows = [
+    "01.12.26, 09:03", "01.12.26, 10:00",
+    "02.12.26, 03:03", "02.12.26, 04:00",
+  ];
+  const result = evaluateLabel({...item, dateRows: rows}, tz, now, zone, now, hours);
+  const message = displayLabel(result, tz, now);
+  assert.match(message, /Распознанные строки дат/);
+  assert.match(message, /02\.12\.26, 04:00/);
+  assert.match(message, /отправьте JPG\/PNG как файл без сжатия/);
+  assert.doesNotMatch(message, /Проверить: .*продукт, зону, температуру/);
+});
+
+test("при расхождении моделей объясняет, что именно переснять", () => {
+  const message = displayLabel({
+    name: "Фото", status: "review", issue: "Даты не подтверждены двумя моделями. Переснимите.",
+    dateRows: [],
+  }, tz);
+  assert.match(message, /Модели не согласовали чтение этого фото/);
+  assert.match(message, /Снимите одну этикетку крупно/);
+});
