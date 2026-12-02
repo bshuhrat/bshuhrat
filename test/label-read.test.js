@@ -17,7 +17,7 @@ test("расхождение в датах требует сверки даже 
  const second = {...a, labelType:"working", issue:"", dateRows:["01.12.26, 09:03","02.12.26, 08:03"]};
  const ctx = {
    cfg:{aiModels:["first","second"]},
-   tg:{download:async () => new Uint8Array([0xff])},
+   tg:{download:async () => new Uint8Array([0xff,0xd8,0xff])},
    ai:{run:async model => JSON.stringify({items:[model === "first" ? first : second]})},
  };
  const [item] = await readLabelImage(ctx, "photo", "", "");
