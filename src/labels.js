@@ -106,7 +106,7 @@ export function interpretLabelRows(item, tz, observedAt=Date.now()) {
 export function classifyLabel(item, tz, now=Date.now(), warnHours=4, zone={kind:"unknown"}, observedAt=now) {
   item=interpretLabelRows(item,tz,observedAt);
   const name=short(item?.name || "Неопознанный продукт"), issue=short(item?.issue,160);
-  const expiry=labelExpiry(item?.expires,tz,now);
+  const expiry=labelExpiry(item?.expires,tz,observedAt);
   const ready=labelExpiry(item?.thawReady,tz,observedAt);
   const start=labelExpiry(item?.thawStart,tz,observedAt);
   const storageStart=labelExpiry(item?.storageStart,tz,observedAt);
@@ -122,6 +122,11 @@ export function classifyLabel(item, tz, now=Date.now(), warnHours=4, zone={kind:
     // Неполные, нечитабельные или неизвестные форматы не считаются подтверждённым сроком списания.
     return {...base,expires:null,thawReady:null,thawStart:null,storageStart:null,status:item.state==="violation"?"critical":"review",
       issue:item.state==="violation"?(issue||"Нарушение маркировки"):"Не удалось подтвердить все строки дат: переснимите маркировку или проверьте вручную"};
+  }
+  // Не списываем по предположению о годе или по нечитаемой маркировке.
+  if (item?.state!=="ok" || base.inferred) {
+    return {...base,expires:null,status:item?.state==="violation"?"critical":"review",
+      issue:item?.state==="violation"?(issue||"Нарушение маркировки"):base.inferred?"Год не подтверждён: сверить маркировку":"Маркировка не подтверждена"};
   }
   if (expiry && Date.parse(expiry.at)<=now) return result("critical","Срок годности истёк"+(issue?"; "+issue:""));
   if (item?.state==="violation") return result("critical",issue||"Нарушение маркировки");
@@ -210,7 +215,7 @@ export function evaluateLabel(item,tz,now,zone,observed,hours,leadMinutes=15) {
     evidence={...evidence,sauce:true,sauceColdExpires:info.cold?.expires||null,sauceWorkingExpires:info.working?.expires||null,sauceWarnings:warnings};
     if(warnings.length&&evidence.status!=="critical")evidence={...evidence,status:"review",issue:[evidence.issue,...warnings].filter(Boolean).join("; ")};
   }
-  const alarm=evidence.status!=="critical" && item.state==="ok" ? labelAlarmPlan(base.expires,now,tz,hours,leadMinutes):null;
+  const alarm=evidence.status!=="critical" && item.state==="ok" && !base.inferred && LABEL_ZONE_RULES[zone.key]?.dateCounts?.includes(base.dateRows.length)!==false ? labelAlarmPlan(base.expires,now,tz,hours,leadMinutes):null;
   // Статус дефростации на момент фотографии, а не на момент ответа ИИ.
   const record=LABEL_ZONE_RULES[zone.key]?.recordThaw && base.dateRows?.length===3;
   const start=Date.parse(base.thawStart), ready=Date.parse(base.thawReady), expires=Date.parse(base.expires);
@@ -320,14 +325,14 @@ export async function enqueueLabelPhoto(ctx,session,msg) {
 
 export function displayLabel(r,tz,now=Date.now()) {
   const name=esc(r.name);
-  const expired=!!r.expires && Date.parse(r.expires)<=now;
+  const expired=!!r.expires && !r.inferred && Date.parse(r.expires)<=now;
   const deadline=r.expires?esc(fmtDt(r.expires,tz)):"";
   if(expired) return `🟥 <b>СРОЧНО СПИСАТЬ</b> 🟥\n<b>${name}</b> — просрочено\nГоден до: ${deadline}`;
   if(r.status==="critical") {
     const reason=String(r.issue||"Нарушение").split(";")[0].replace(/\. Убрать с линии\.$/,"");
     return `🔴 <b>${name}</b> — ${esc(short(reason,120))}. Не использовать.`;
   }
-  const lines=[`${r.alarm?.night?"🌙":r.alarm?"🟡":r.status==="review"?"🟠":"🟢"} <b>${name}</b> — ${r.alarm?.night?"ночной риск":r.alarm?"будильник":r.status==="review"?"проверить":"в норме"}`];
+  const lines=[`${r.status==="review"?"🟠":r.alarm?.night?"🌙":r.alarm?"🟡":"🟢"} <b>${name}</b> — ${r.status==="review"?"проверить":r.alarm?.night?"ночной риск":r.alarm?"будильник":"в норме"}`];
   if(r.sauce){
     lines.push("Холодильник: "+(r.sauceColdExpires?esc(fmtDt(r.sauceColdExpires,tz)):"не подтверждено"));
     lines.push("Раскатка: "+(r.sauceWorkingExpires?esc(fmtDt(r.sauceWorkingExpires,tz)):"не подтверждено"));
@@ -342,6 +347,7 @@ export function displayLabel(r,tz,now=Date.now()) {
   else if(r.zoneTemp) lines.push("Норма зоны: +"+r.zoneTemp.min+"…+"+r.zoneTemp.max+" °C");
   if(r.status==="review"){
     const missing=[];
+    if(r.inferred) missing.push("год");
     if(!r.expires || (r.zoneDateCounts&&!r.zoneDateCounts.includes(r.dateRows?.length))) missing.push(r.zoneDateCounts?.length===1?"маркировку ("+r.zoneDateCounts[0]+" даты)":"даты");
     if(r.productMatch!=="match") missing.push("продукт");
     if(r.zoneProductUnknown) missing.push("ассортимент зоны");
@@ -355,7 +361,7 @@ export function displayLabel(r,tz,now=Date.now()) {
     if(missing.length) lines.push("Проверить: "+missing.join(", "));
     else if(!timing) lines.push("Проверить маркировку");
   }
-  if(r.alarm) lines.push("⏰ "+esc(fmtDt(r.alarm.remind,tz))+(r.alarm.night?" — до закрытия":""));
+  if(r.alarm) lines.push("⏰ "+esc(fmtDt(r.alarm.remind,tz))+(r.alarm.night?" — ночной риск":""));
   return lines.join("\n");
 }
 
@@ -425,7 +431,7 @@ export async function finishLabelSession(ctx,run,index,item,call) {
     const critical=results.filter(r=>r.status==="critical"), review=results.filter(r=>r.status==="review"),
       soon=results.filter(r=>r.alarm);
     const zone=short(zoneInfo.name,100);
-    const priority=LABEL_ZONE_RULES[zoneInfo.key]?.fefo?doughFefoPriority(results,tz,now,zoneInfo.key):[];
+    const priority=LABEL_ZONE_RULES[zoneInfo.key]?.fefo?doughFefoPriority(results,tz,now,zoneInfo.key).slice(0,12):[];
     const thawNotices=results.filter(r=>r.thawNotice);
     const status=critical.length||review.length?"fail":"ok";
     const thawed=results.filter(r=>r.thawStatus==="completed").length;
@@ -493,8 +499,11 @@ export async function checkThawAlarms(ctx,now=nowIso()){
 export async function checkLabelAlarms(ctx) {
   const now=nowIso(),tz=labelTimezone(ctx);
   const alarms=await ctx.db.all(`SELECT * FROM label_alarms WHERE closed_at IS NULL
-    AND ((expired=0 AND expires_at<=?) OR (warned=0 AND remind_at<=?) OR (reopen_warned=0 AND reopen_at<=?)) ORDER BY expires_at LIMIT 20`,now,now,now);
+    AND (lease_until IS NULL OR lease_until<=?) AND ((expired=0 AND expires_at<=?) OR (warned=0 AND remind_at<=?) OR (reopen_warned=0 AND reopen_at<=?)) ORDER BY expires_at LIMIT 20`,now,now,now,now);
   for(const a of alarms) {
+    const lease=iso(Date.now()+120000);
+    const claim=await ctx.db.run("UPDATE label_alarms SET lease_until=? WHERE id=? AND closed_at IS NULL AND (lease_until IS NULL OR lease_until<=?) AND ((expired=0 AND expires_at<=?) OR (warned=0 AND remind_at<=?) OR (reopen_warned=0 AND reopen_at<=?))",lease,a.id,now,now,now,now);
+    if(!claim.changes)continue;
     const expired=a.expires_at<=now;
     const reopen=a.reopen_at && a.reopen_at<=now && !a.reopen_warned;
     const night=!!a.night_risk;
@@ -504,7 +513,8 @@ export async function checkLabelAlarms(ctx) {
       `\nЗона: ${esc(a.zone)}\nПродукт: <b>${esc(a.product)}</b>\nГоден до: ${esc(fmtDt(a.expires_at,tz))}\n`+
       (a.close_at?`Закрытие: ${esc(fmtDt(a.close_at,tz))}\n`:"")+action,
       {thread:a.thread_id,markup:alarmButtons(a.id)});
-    if(sent) await ctx.db.run(reopen?"UPDATE label_alarms SET expired=1,warned=1,reopen_warned=1 WHERE id=?":expired?"UPDATE label_alarms SET expired=1,warned=1 WHERE id=?":"UPDATE label_alarms SET warned=1 WHERE id=?",a.id);
+    if(sent) await ctx.db.run(reopen?"UPDATE label_alarms SET expired=1,warned=1,reopen_warned=1,lease_until=NULL WHERE id=? AND lease_until=?":expired?"UPDATE label_alarms SET expired=1,warned=1,lease_until=NULL WHERE id=? AND lease_until=?":"UPDATE label_alarms SET warned=1,lease_until=NULL WHERE id=? AND lease_until=?",a.id,lease);
+    else await ctx.db.run("UPDATE label_alarms SET lease_until=NULL WHERE id=? AND lease_until=?",a.id,lease);
   }
 }
 
@@ -512,7 +522,9 @@ export async function onLabelAlarm(ctx,call) {
   const [,raw,action]=call.data.split(":");
   const a=await ctx.db.one("SELECT * FROM label_alarms WHERE id=?",Number(raw));
   if(!a || a.chat_id!==call.message.chat.id || a.thread_id!==threadOf(call.message) || !["used","discarded"].includes(action)) {await ctx.tg.answer(call.id,"Будильник не найден.",true);return;}
-  const closed=await ctx.db.run("UPDATE label_alarms SET closed_at=?,closed_by=?,resolution=? WHERE id=? AND closed_at IS NULL",nowIso(),call.from.id,action,a.id);
+  const now=nowIso();
+  if(action==="used"&&a.expires_at<=now){await ctx.tg.answer(call.id,"Срок истёк. Подтвердите списание остатка.",true);return;}
+  const closed=await ctx.db.run("UPDATE label_alarms SET closed_at=?,closed_by=?,resolution=? WHERE id=? AND closed_at IS NULL AND (? <> 'used' OR expires_at>?)",now,call.from.id,action,a.id,action,now);
   if(!closed.changes) {await ctx.tg.answer(call.id,"Будильник уже закрыт.");return;}
   await ctx.tg.edit(a.chat_id,call.message.message_id,`✅ <b>${esc(a.product)}</b> · ${action==="used"?"Использовано до срока":"Списано"}\nЗона: ${esc(a.zone)}\nПодтвердил(а): ${mention(call.from.id,fullName(call.from))}`);
   await ctx.tg.answer(call.id,"Будильник закрыт.");

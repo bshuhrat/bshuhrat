@@ -108,7 +108,7 @@ const SCHEMA = [
     expires_at TEXT NOT NULL, remind_at TEXT NOT NULL, warned INTEGER NOT NULL DEFAULT 0,
     expired INTEGER NOT NULL DEFAULT 0, closed_at TEXT, closed_by INTEGER, resolution TEXT,
     night_risk INTEGER NOT NULL DEFAULT 0, reopen_at TEXT, close_at TEXT, reopen_warned INTEGER NOT NULL DEFAULT 0,
-    UNIQUE(run_id,item_index,product,expires_at))`,
+    lease_until TEXT, UNIQUE(run_id,item_index,product,expires_at))`,
   // Независимое уведомление о времени окончания дефростации.
   `CREATE TABLE IF NOT EXISTS label_thaw_alarms (
     id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
@@ -149,6 +149,7 @@ const MIGRATIONS = [
   "ALTER TABLE label_alarms ADD COLUMN reopen_at TEXT",
   "ALTER TABLE label_alarms ADD COLUMN close_at TEXT",
   "ALTER TABLE label_alarms ADD COLUMN reopen_warned INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE label_alarms ADD COLUMN lease_until TEXT",
 ];
 
 let schemaReady = false;
