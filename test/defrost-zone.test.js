@@ -1,0 +1,40 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {LABEL_ZONE_RULES,parseLabelHours,labelZonePrompt} from "../src/label-policy.js";
+import {evaluateLabel,doughFefoPriority,displayLabel,checkThawAlarms} from "../src/labels.js";
+const tz="Europe/Moscow",now=Date.parse("2026-12-02T07:00:00Z"),hours=parseLabelHours("09:00 23:00"),zone={kind:"defrost",key:"defrost",name:"Зона дефростации"};
+const item={name:"Цыплёнок",dateRows:["02.12.26, 06:00","02.12.26, 12:00","02.12.26, 18:00"],unlabeledDates:true,state:"ok",issue:"",temperature:"+2 +6",visibleProduct:"Цыплёнок",productMatch:"match",observedZone:"defrost",measuredTemp:4,temperatureSource:"storage"};
+const run=(patch={},at=now)=>evaluateLabel({...item,...patch},tz,at,zone,now,hours);
+test("дефростация: отдельное время уведомления и списания",()=>{
+ const r=run();assert.equal(r.thawStatus,"pending");
+ assert.equal(r.thawNotice.readyAt,"2026-12-02T09:00:00Z");
+ assert.equal(r.alarm.remind,"2026-12-02T14:45:00Z");
+ assert.equal(r.fefoManual,true);
+ assert.equal(displayLabel(r,tz,now).includes("Дефростация до:"),true);
+ assert.equal(run({measuredTemp:6.1}).status,"critical");
+ assert.equal(run({measuredTemp:6.1}).thawNotice,null);
+ assert.equal(run({measuredTemp:2}).thawNotice.readyAt,r.thawNotice.readyAt);
+ assert.equal(run({dateRows:["02.12.26, 06:00","02.12.26, 18:00"]}).status,"critical");
+ assert.equal(run({dateRows:["02.12.26, 06:00","","02.12.26, 18:00"]}).thawNotice,null);
+ assert.equal(run({dateRows:["02.12.26, 06:00","02.12.26, 09:00","02.12.26, 18:00"]}).thawStatus,"completed");
+ assert.equal(run({dateRows:["02.12.26, 06:00","02.12.26, 09:00","02.12.26, 18:00"]}).thawNotice,null);
+ assert.equal(run({},Date.parse("2026-12-02T10:00:00Z")).thawNotice.readyAt,r.thawNotice.readyAt);
+ assert.equal(run({},Date.parse("2026-12-02T15:00:00Z")).thawNotice,null);
+ const night=run({dateRows:["02.12.26, 06:00","03.12.26, 02:00","03.12.26, 05:00"]});
+ assert.equal(night.thawNotice.readyAt,"2026-12-02T23:00:00Z");
+ assert.equal(night.alarm.night,true);
+ assert.equal(labelZonePrompt(zone).includes("морепродукты"),true);
+ assert.equal(LABEL_ZONE_RULES.defrost.dateCounts[0],3);
+});
+test("дефростация: FEFO по одинаковым продуктам и сроку годности",()=>{
+ const a=run(),b=run({dateRows:["02.12.26, 06:00","02.12.26, 13:00","02.12.26, 17:00"]});
+ assert.equal(doughFefoPriority([a,b],tz,now,"defrost")[0].first,b.expires);
+ assert.equal(doughFefoPriority([a,{...b,productMatch:"unknown"}],tz,now,"defrost").length,0);
+});
+test("уведомление: успешная отправка отмечается, повтор не отправляется",async()=>{
+ const row={id:1,chat_id:1,thread_id:2,product:"Цыплёнок",zone:"Дефростация",ready_at:"2026-12-02T09:00:00Z",expires_at:"2026-12-02T15:00:00Z"};
+ let sent=0,marked=false,claimed=false;
+ const ctx={cfg:{labelTimezone:tz},db:{all:async()=>marked?[]:[row],run:async(sql)=>{if(sql.includes("SET lease_until=?")){if(claimed)return {changes:0};claimed=true;}if(sql.includes("SET sent_at=?"))marked=true;return {changes:1};}},tg:{send:async(chat,msg,opts)=>{sent++;assert.equal(opts.thread,2);assert.equal(msg.includes("СРОЧНО СПИСАТЬ"),false);return {message_id:1};}}};
+ await checkThawAlarms(ctx,"2026-12-02T09:00:00Z");await checkThawAlarms(ctx,"2026-12-02T09:01:00Z");
+ assert.equal(sent,1);assert.equal(marked,true);
+});

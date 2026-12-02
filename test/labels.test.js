@@ -122,7 +122,7 @@ test("при позднем подтверждении год срока опр�
   const observed=Date.parse("2026-12-31T12:00:00Z");
   const confirmed=Date.parse("2027-01-11T12:00:00Z");
   const result=classifyLabel(item("01.01 00:30"),tz,confirmed,4,line,observed);
-  assert.equal(result.expires,"2026-12-31T21:30:00Z");
+  assert.equal(result.expires,null); // предполагаемый год не создаёт подтверждённый срок
   assert.equal(result.inferred,true);
   assert.equal(result.status,"review");
   assert.equal(classifyLabel(item("10.01 00:30"),tz,confirmed,4,line,observed).expires,null);

@@ -1,0 +1,38 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {LABEL_ZONE_RULES,parseLabelHours,labelZonePrompt} from "../src/label-policy.js";
+import {evaluateLabel,doughFefoPriority,displayLabel} from "../src/labels.js";
+const tz="Europe/Moscow",now=Date.parse("2026-12-02T07:00:00Z"),hours=parseLabelHours("09:00 23:00"),zone={kind:"working",key:"dough",name:"Раскатка"};
+const item={name:"Тесто 25 см",dateRows:["02.12.26, 09:00","02.12.26, 18:00"],unlabeledDates:true,state:"ok",issue:"",temperature:"+2 +27",visibleProduct:"Тесто 25 см",productMatch:"match",observedZone:"dough",measuredTemp:20,temperatureSource:"storage"};
+const run=(patch={})=>evaluateLabel({...item,...patch},tz,now,zone,now,hours);
+test("тесто: диапазон, ручное извлечение, подтверждённая схема трёх дат",()=>{
+ assert.equal(LABEL_ZONE_RULES.dough.coldTemperature,undefined);
+ assert.equal(run().status,"review");
+ assert.equal(run().alarm.night,false);
+ assert.equal(run().withdrawalManual,true);
+ assert.equal(run().fefoManual,true);
+ assert.equal(run({measuredTemp:2}).status,"review");
+ assert.equal(run({measuredTemp:27}).status,"review");
+ assert.equal(run({measuredTemp:27.1}).status,"critical");
+ assert.equal(run({temperature:"+2 +6",measuredTemp:20}).status,"critical");
+ const three=run({dateRows:["02.12.26, 06:00","02.12.26, 09:00","02.12.26, 18:00"]});
+ assert.equal(three.expires,"2026-12-02T15:00:00Z");
+ assert.equal(three.alarm.night,false);
+ assert.equal(three.status,"review");
+ assert.equal(three.thawStatus,"completed");
+ assert.equal(displayLabel(three,tz,now).includes("Дефростация завершена"),true);
+ assert.equal(run({dateRows:["02.12.26, 06:00","02.12.26, 12:00","02.12.26, 18:00"]}).status,"critical");
+ assert.equal(run({dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}).status,"critical");
+ assert.equal(labelZonePrompt(zone).includes("окончание дефростации"),true);
+});
+test("FEFO сравнивает только подтверждённые сроки одинакового вида и размера",()=>{
+ const a=run(),b=run({dateRows:["02.12.26, 09:00","02.12.26, 15:00"]});
+ const c=run({name:"Тесто 30 см",visibleProduct:"Тесто 30 см",dateRows:["02.12.26, 09:00","02.12.26, 12:00"]});
+ const expired=run({dateRows:["01.12.26, 09:00","02.12.26, 09:00"]});
+ const priority=doughFefoPriority([a,c,b,expired],tz,now);
+ assert.equal(priority.length,1);
+ assert.equal(priority[0].first,b.expires);
+ assert.equal(priority[0].name,"Тесто 25 см");
+ assert.equal(doughFefoPriority([a,a,c],tz,now).length,0);
+ assert.equal(doughFefoPriority([a,{...b,inferred:true}],tz,now).length,0);
+});
