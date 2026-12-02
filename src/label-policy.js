@@ -49,7 +49,8 @@ export function checkLabelEvidence(result,item,zone){
  else if(measured===null)reasons.push("Фактическую температуру проверьте термометром");
  else if(measured<expected.min||measured>expected.max)critical.push("Показание "+measured+" °C вне диапазона этикетки "+expected.min+"…"+expected.max+" °C");
  const extra={...result,visibleProduct:short(item.visibleProduct,100),productMatch:product,observedZone:actualZone,expectedTemp:expected,storageGuidance:storageGuidance(expected),measuredTemp:measured,temperatureSource:item.temperatureSource||"unknown"};
- if(result.status==="critical"||critical.length)return {...extra,status:"critical",issue:[result.issue,...critical].filter(Boolean).join("; ")};
+ if(result.status==="critical")return {...extra,issue:[result.issue,...critical].filter(Boolean).join("; ")};
+ if(critical.length)return {...extra,status:"critical",issue:critical.join("; ")};
  if(result.status==="review"||reasons.length)return {...extra,status:"review",issue:[result.issue,...reasons].filter(Boolean).join("; ")};
  return extra;
 }

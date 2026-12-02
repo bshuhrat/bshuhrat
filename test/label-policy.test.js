@@ -52,3 +52,11 @@ test("storage regime is derived without inventing exact equipment",()=>{
  assert.equal(storageGuidance(labelTemperature("-18")).startsWith("Место хранения с отрицательной температурой"),true);
  assert.equal(storageGuidance(null),"");
 });
+
+test("повторная оценка сохранённого спорного чтения остаётся ручной проверкой", () => {
+  const saved = {name:"Томаты", state:"unclear", unlabeledDates:true, dateRows:[],
+    issue:"Даты не подтверждены двумя моделями. Переснимите.", observedZone:"defrost"};
+  const result = evaluateLabel(saved,tz,at,{kind:"working",key:"topping"},at,h);
+  assert.equal(result.status,"review");
+  assert.equal(result.alarm,null);
+});

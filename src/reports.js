@@ -295,7 +295,12 @@ export function reconcileLabelReads(a,b) {
  return out;
 }
 function uncertainRead(items) {
- return (items?.length?items:[{name:"Фото"}]).map(i=>({...i,state:"unclear",issue:"Даты не подтверждены двумя моделями. Переснимите.",expires:"",thawStart:"",thawReady:"",dateRows:[],unlabeledDates:true}));
+ return (items?.length ? items : [{name: "Фото"}]).map(({name}) => ({
+   name, state: "unclear", issue: "Модели не подтвердили маркировку. Переснимите этикетку.",
+   expires: "", thawStart: "", thawReady: "", dateRows: [], unlabeledDates: true, labelType: "unknown",
+   productMatch: "unknown", visibleProduct: "", observedZone: "unknown",
+   temperature: "", measuredTemp: null, temperatureSource: "unknown",
+ }));
 }
 export async function readLabelImage(ctx,fileId,system,prompt) {
  const bytes=await ctx.tg.download(fileId);

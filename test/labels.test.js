@@ -109,3 +109,21 @@ test("неполная маркировка не получает срок, по
  assert.equal(classifyLabel({...crust,dateRows:[crust.dateRows[1],crust.dateRows[0],crust.dateRows[2]]},tz,ms("01.12.26, 00:01"),4,line).status,"critical");
  assert.equal(classifyLabel({...crust,state:"violation"},tz,now,4,line).status,"critical");
 });
+
+test("нечитаемая этикетка с подписанными датами требует пересъёмки даже после указанного срока",()=>{
+  const unreadable={...item("2026-12-01 10:00","unclear"),labelType:"both",thawReady:"2026-12-03 12:00"};
+  const result=classifyLabel(unreadable,tz,now,4,line);
+  assert.equal(result.status,"review");
+  assert.equal(result.expires,null);
+  assert.equal(result.thawReady,null);
+});
+
+test("при позднем подтверждении год срока определяется на дату снимка",()=>{
+  const observed=Date.parse("2026-12-31T12:00:00Z");
+  const confirmed=Date.parse("2027-01-11T12:00:00Z");
+  const result=classifyLabel(item("01.01 00:30"),tz,confirmed,4,line,observed);
+  assert.equal(result.expires,"2026-12-31T21:30:00Z");
+  assert.equal(result.inferred,true);
+  assert.equal(result.status,"review");
+  assert.equal(classifyLabel(item("10.01 00:30"),tz,confirmed,4,line,observed).expires,null);
+});
