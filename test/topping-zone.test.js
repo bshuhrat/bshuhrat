@@ -36,3 +36,37 @@ test("линия: температура, ассортимент и ночной
  assert.equal(LABEL_ZONE_RULES.cash_back.temperature.max,27);
  assert.equal(LABEL_ZONE_RULES.display.dateCounts.length,2);
 });
+
+test("на линии начинения огурцы и халапеньо должны быть маркированы «без рассола»",()=>{
+ for(const name of ["Огурцы маринованные", "Халапеньо", "Халопенье", "Jalapeño"]){
+  const result=run({name});
+  assert.equal(result.status,"critical",name);
+  assert.match(result.issue,/нет надписи «без рассола»/,name);
+  assert.match(displayLabel(result,tz,now),/НЕ ПРОХОДИТ/,name);
+  assert.match(displayLabel(result,tz,now),/нет надписи «без рассола»/,name);
+ }
+ for(const name of ["Огурцы маринованные без рассола", "Халапеньо без рассола", "Jalapeno БЕЗ РАССОЛА"]){
+  const result=run({name});
+  assert.notEqual(result.status,"critical",name);
+  assert.doesNotMatch(result.issue,/без рассола/,name);
+ }
+ assert.equal(run({name:"Цыплёнок"}).status,"soon");
+ assert.match(labelZonePrompt(zone),/огурцов и халапеньо.*«без рассола»/);
+});
+test("непрочитанная надпись не объявляется отсутствующей",()=>{
+ const result=run({name:"Огурцы",state:"unclear",dateRows:["02.12.26, 06:00",""]});
+ assert.equal(result.status,"review");
+ assert.doesNotMatch(result.issue,/нет надписи/);
+ const otherZone=evaluateLabel({...item,name:"Огурцы",observedZone:"display"},tz,now,{kind:"working",key:"display",name:"Витрина и десертница"},now,hours);
+ assert.notEqual(otherZone.status,"critical");
+ assert.doesNotMatch(otherZone.issue,/без рассола/);
+});
+test("разногласие чтений о словах «без рассола» не становится нарушением",async()=>{
+ const {reconcileLabelReads}=await import("../src/reports.js");
+ const marked={name:"Огурцы маринованные без рассола",state:"ok",dateRows:["01.12.26, 10:00","04.12.26, 10:00"],unlabeledDates:true,temperature:"+2 +6"};
+ const [read]=reconcileLabelReads([marked],[{...marked,name:"Огурцы маринованные"}]);
+ assert.equal(read.state,"unclear");
+ const result=evaluateLabel(read,tz,now,zone,now,null);
+ assert.notEqual(result.status,"critical");
+ assert.doesNotMatch(displayLabel(result,tz,now),/🔴/);
+});

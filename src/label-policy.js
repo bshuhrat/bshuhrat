@@ -51,7 +51,7 @@ export const LABEL_ZONE_RULES={
 export function labelZonePrompt(zone){
  const rule=LABEL_ZONE_RULES[zone.key];
  if(!rule)return "";
- return "Зона: "+zone.name+". Подтверждённые продукты: "+rule.products.join(", ")+(rule.openList?". Это не закрытый список.":". Другие продукты требуют ручного подтверждения, не угадывай категорию.")+" Допустимо число дат: "+rule.dateCounts.join(" или ")+(rule.temperature?". Температура зоны +"+rule.temperature.min+"…+"+rule.temperature.max+" °C.":". Температура зоны не задана; проверяй условия по этикетке.")+" Не подставляй диапазон вместо текста этикетки или показаний термометра; считывай только то, что видно. Не угадывай содержимое и не считай перечисленные продукты посторонними."+(rule.recordThaw?" Три даты: начало дефростации, окончание дефростации, окончание срока годности. Считай все строки буквально; физическую готовность по маркировке не определяй.":"")+(zone.key==="dough"?" Тесто: считай маркировки каждого лотка. Не считай порядок использования по положению слева/справа. Не предполагай время извлечения из холодильника. На раскатке нет отдельного холодильника. Пицца-соус имеет две отдельные этикетки: для холодильника и для раскатки. Для одного видимого контейнера соуса верни одну запись с sauceLabels: массивом отдельных этикеток с полями role (cold/working/unknown), dateRows, temperature. Не объединяй даты разных этикеток. Роль только по однозначным признакам этикетки, иначе unknown. Не связывай этикетки разных контейнеров.":"")+(zone.key==="packing"?" Упаковка: считай каждую отдельную этикетку соуса или специй. Две даты: начало хранения и окончание срока годности. Не угадывай порядок фактического использования по расположению.":"")+(zone.key==="defrost"?" Дефростация в процессе допустима. Вторая дата — время окончания, третья — срок годности. Не объявляй продукт готовым физически. Для FEFO считывай каждую этикетку отдельно; не угадывай очередность использования.":"")+(zone.key==="prepared_storage"?" Нарезанные и расфасованные ингредиенты: две даты — начало хранения и срок годности; три даты — начало и окончание дефростации и срок годности. Считай этикетку каждой ёмкости отдельно. Не угадывай порядок фактического использования и не подтверждай готовность незавершённой дефростации.":"")+(zone.key==="courier_fridge"?" Холодильник курьеров: считывай каждую этикетку отдельно. Не угадывай очередность FEFO. Не придумывай температуру зоны.":"");
+ return "Зона: "+zone.name+". Подтверждённые продукты: "+rule.products.join(", ")+(rule.openList?". Это не закрытый список.":". Другие продукты требуют ручного подтверждения, не угадывай категорию.")+" Допустимо число дат: "+rule.dateCounts.join(" или ")+(rule.temperature?". Температура зоны +"+rule.temperature.min+"…+"+rule.temperature.max+" °C.":". Температура зоны не задана; проверяй условия по этикетке.")+" Не подставляй диапазон вместо текста этикетки или показаний термометра; считывай только то, что видно. Не угадывай содержимое и не считай перечисленные продукты посторонними."+(rule.recordThaw?" Три даты: начало дефростации, окончание дефростации, окончание срока годности. Считай все строки буквально; физическую готовность по маркировке не определяй.":"")+(zone.key==="topping"?" Для огурцов и халапеньо на этикетке должна быть надпись «без рассола». Читай её буквально; не определяй по виду продукта. Если часть названия с этой надписью закрыта или размыта, ставь state=unclear, не угадывай наличие или отсутствие надписи.":"")+(zone.key==="dough"?" Тесто: считай маркировки каждого лотка. Не считай порядок использования по положению слева/справа. Не предполагай время извлечения из холодильника. На раскатке нет отдельного холодильника. Пицца-соус имеет две отдельные этикетки одного контейнера: холодильную +2…+6 °C и рабочую на раскатке +2…+27 °C. Верни одну запись с sauceLabels: массивом двух этикеток с полями role (cold/working/unknown), dateRows, temperature. Считай каждую наклейку буквально, отдельно, со своими двумя датами; не объединяй даты и не проверяй их как последовательные строки одной этикетки. При двух однозначно читаемых режимах назначь +2…+6 роли cold, +2…+27 роли working независимо от расположения слева или справа. Если цифры режима спорны, роль unknown. Убедись по фото, что обе этикетки относятся к одному контейнеру и одному пицца-соусу; не связывай разные продукты. Если вернул их отдельными объектами, поставь sameContainer=true для обеих только когда общая ёмкость видна без сомнений, иначе false. Срок и начало рабочей наклейки сверяются с холодильной: срок на раскатке не позже холодильного.":"")+(zone.key==="packing"?" Упаковка: считай каждую отдельную этикетку соуса или специй. Две даты: начало хранения и окончание срока годности. Не угадывай порядок фактического использования по расположению.":"")+(zone.key==="defrost"?" Дефростация в процессе допустима. Вторая дата — время окончания, третья — срок годности. Не объявляй продукт готовым физически. Для FEFO считывай каждую этикетку отдельно; не угадывай очередность использования.":"")+(zone.key==="prepared_storage"?" Нарезанные и расфасованные ингредиенты: две даты — начало хранения и срок годности; три даты — начало и окончание дефростации и срок годности. Считай этикетку каждой ёмкости отдельно. Не угадывай порядок фактического использования и не подтверждай готовность незавершённой дефростации.":"")+(zone.key==="courier_fridge"?" Холодильник курьеров: считывай каждую этикетку отдельно. Не угадывай очередность FEFO. Не придумывай температуру зоны.":"");
 }
 // Опознаём только явно названные категории; неизвестный ассортимент не объявляем нарушением автоматически.
 export function cashBackProductKnown(name){
@@ -64,6 +64,33 @@ export function courierProductKnown(name){
  return /(?:десерт|напит|салат|чикен\s*[-– ]?\s*рол|соус|чизкейк|брауни|маффин|пирожн|лимонад|сок|кола|морс|вода|чай|dessert|salad|sauce|drink)/iu.test(String(name||""));
 }
 export function isPizzaSauce(name){return /(?:пицц[аы]?\s*[-– ]?\s*соус|соус\s+(?:для\s+)?пицц|pizza\s*[- ]?\s*sauce)/iu.test(String(name||""));}
+// Both stickers belong to the same sauce container on the dough line. The
+// working sticker may shorten, but never extend, the refrigerated shelf life.
+// starts/expires are parsed ISO timestamps supplied by sauceLabelInfo.
+export function checkPizzaSaucePair(cold, working, observedAt){
+ const critical=[],review=[];
+ if(!cold||!working)return {critical,review:["Нужны обе маркировки пицца-соуса"]};
+ for(const [label,role,expected] of [[cold,"холодильной",{min:2,max:6}],[working,"раскаточной",{min:2,max:27}]]){
+  const temperature=labelTemperature(label.temperature);
+  if(!temperature)review.push("Не прочитан режим "+role+" маркировки");
+  else if(temperature.min!==expected.min||temperature.max!==expected.max)
+   critical.push("Неверный режим "+role+" маркировки: нужен +"+expected.min+"…+"+expected.max+" °C");
+ }
+ const coldStart=Date.parse(cold.starts),coldEnd=Date.parse(cold.expires);
+ const workStart=Date.parse(working.starts),workEnd=Date.parse(working.expires);
+ if(![coldStart,coldEnd,workStart,workEnd].every(Number.isFinite)){
+  review.push("Не подтверждены даты обеих маркировок пицца-соуса");
+  return {critical,review};
+ }
+ if(coldStart>=coldEnd||workStart>=workEnd)critical.push("Неверный порядок дат на маркировке пицца-соуса");
+ if(workStart<coldStart)critical.push("Раскаточная маркировка началась раньше холодильной");
+ if(workStart>=coldEnd)critical.push("Раскаточная маркировка началась после окончания холодильного срока");
+ if(workEnd>coldEnd)critical.push("Срок на раскатке позже холодильного срока");
+ if(Number.isFinite(observedAt)&&coldEnd<=observedAt)critical.push("Холодильный срок пицца-соуса истёк");
+ return {critical,review};
+}
+const drainedToppingProduct=name=>/(?:огур(?:ец|ц|чик)|х[ао]л[ао]пен|jalape(?:n|ñ)o)/iu.test(String(name||""));
+export const hasDrainedMarking=name=>/(?:^|[^\p{L}])без\s+рассола(?:$|[^\p{L}])/iu.test(String(name||""));
 export function checkLabelEvidence(result,item,zone){
  const expected=labelTemperature(item.temperature),product=item.productMatch||"unknown",actualZone=item.observedZone||"unknown";
  const measured=typeof item.measuredTemp==="number"&&Number.isFinite(item.measuredTemp)&&["product","storage"].includes(item.temperatureSource)?item.measuredTemp:null;
@@ -84,6 +111,10 @@ export function checkLabelEvidence(result,item,zone){
   const range=zoneTemp?"+"+zoneTemp.min+"…+"+zoneTemp.max+" °C":null;
   if(!rule.dateCounts.includes(count))reasons.push(rule.dateCounts.length===1?(rule.dateCounts[0]===3?"Нужны три читаемые даты":"Нужны две читаемые даты"):"Нужны две или три читаемые даты");
   if(zoneProductUnknown)reasons.push("Проверить ассортимент зоны");
+  if(zone.key==="topping"&&drainedToppingProduct(item.name)&&!hasDrainedMarking(item.name)){
+   if(item.state==="ok")critical.push("На этикетке огурцов или халапеньо нет надписи «без рассола»");
+   else reasons.push("Проверьте надпись «без рассола» на этикетке");
+  }
   if(rule.withdrawal&&!isPizzaSauce(item.name))reasons.push("Проверить время извлечения из холодильника");
   if(fefoManual)reasons.push("Проверить порядок FEFO");
   if(zoneTemp&&expected&&(expected.min<zoneTemp.min||expected.max>zoneTemp.max))
