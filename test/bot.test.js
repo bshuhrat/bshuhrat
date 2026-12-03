@@ -36,7 +36,7 @@ globalThis.fetch = async (url, init) => {
   if (url.includes("generativelanguage.googleapis.com")) {
     const body = JSON.parse(init.body);
     calls.push({ method: "gemini", params: body, headers: init.headers, url });
-    const out = await geminiHandler(body);
+    const out = await geminiHandler(body, url);
     if (out instanceof Error) return new Response(JSON.stringify({ error: { message: out.message } }), { status: 429 });
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: out }] } }] }));
   }
@@ -817,7 +817,7 @@ test("разбор отчёта: Gemini участвует и судит, есл
   const gem = cs.filter((c) => c.method === "gemini");
   assert.equal(gem.length, 2, "ответ + судейство");
   assert.equal(gem[0].headers["x-goog-api-key"], "test-key");
-  assert.match(gem[0].url, /models\/gemini-flash-latest:generateContent/);
+  assert.match(gem[0].url, /models\/gemini-2\.5-flash:generateContent/);
   assert.equal(gem[0].params.contents[0].parts[1].inline_data.mime_type, "image/jpeg");
   assert.match(lastEdit(cs), /2 заказа на курьера/);
   assert.match(techNotes(cs)[0].params.text, /Выбран ответ: Gemini/);
@@ -835,7 +835,28 @@ test("разбор отчёта: Gemini участвует и судит, есл
   const fail = lastEdit(cs);
   assert.match(fail, /дневной лимит ИИ закончился/);
   assert.doesNotMatch(fail, /HTTP 429|Gemini/, "в чате без технических подробностей");
-  assert.match(techNotes(cs)[0].params.text, /Не ответили: Gemini: HTTP 429/);
+  assert.match(techNotes(cs)[0].params.text, /Не ответили: Gemini: gemini-2\.5-flash: Error: HTTP 429/);
+  delete env.GEMINI_API_KEY;
+  geminiHandler = null;
+});
+
+test("дневная квота Gemini: следующая модель отвечает, основная пропускается до сброса", async () => {
+  delete env.AI;
+  env.GEMINI_API_KEY = "test-key";
+  geminiHandler = (_, url) => url.includes("/gemini-2.5-flash:")
+    ? new Error("GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+    : "Ответ запасной Gemini";
+  await requestReport();
+  const first = await during(runCron);
+  assert.match(lastEdit(first), /Ответ запасной Gemini/);
+  assert.equal(first.filter(c => c.method === "gemini" && c.url.includes("/gemini-2.5-flash:")).length, 1);
+  assert.equal(first.filter(c => c.method === "gemini" && c.url.includes("/gemini-2.5-flash-lite:")).length, 1);
+
+  await requestReport();
+  const second = await during(runCron);
+  assert.match(lastEdit(second), /Ответ запасной Gemini/);
+  assert.equal(second.filter(c => c.method === "gemini" && c.url.includes("/gemini-2.5-flash:")).length, 0);
+  assert.equal(second.filter(c => c.method === "gemini" && c.url.includes("/gemini-2.5-flash-lite:")).length, 1);
   delete env.GEMINI_API_KEY;
   geminiHandler = null;
 });

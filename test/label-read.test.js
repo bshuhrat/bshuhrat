@@ -11,6 +11,30 @@ test("independent reads agree on literal dates or reject",()=>{
  assert.equal(reconcileLabelReads([a],[{...a,measuredTemp:7}])[0].measuredTemp,null);
  assert.equal(reconcileLabelReads([a],null),null);
 });
+test("фото маркировки сверяется с Workers AI после исчерпания квоты основной Gemini", async () => {
+ const originalFetch = globalThis.fetch;
+ const requests = [];
+ const settings = new Map();
+ try {
+  globalThis.fetch = async url => {
+   requests.push(url);
+   if(url.includes("/gemini-2.5-flash:"))
+    return new Response(JSON.stringify({error:{message:"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}}),{status:429});
+   return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify({items:[a]})}]}}]}));
+  };
+  const ctx={
+   cfg:{geminiKey:"test-key",geminiModels:["gemini-2.5-flash","gemini-2.5-flash-lite"],aiModels:["cf"]},
+   db:{getSetting:async key=>settings.get(key),setSetting:async(key,value)=>{settings.set(key,value);}},
+   tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},
+   ai:{run:async()=>JSON.stringify({items:[a]})},
+  };
+  const [item]=await readLabelImage(ctx,"photo","","",{zoneKey:"topping"});
+  assert.equal(item.dateRowsAgreed,true);
+  assert.equal(item.expiryRowAgreed,true);
+  assert.equal(requests.filter(url=>url.includes("/gemini-2.5-flash:")).length,1);
+  assert.equal(requests.filter(url=>url.includes("/gemini-2.5-flash-lite:")).length,1);
+ } finally {globalThis.fetch=originalFetch;}
+});
 test("общие даты сохраняются при разном написании одного продукта", () => {
  const first = {...a, name:"Чизкейк Нью-Йорк", visibleProduct:"Чизкейк"};
  const second = {...first, name:"Чизкейк Нью-Йорк Чизберри"};

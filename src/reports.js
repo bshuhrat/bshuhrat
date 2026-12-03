@@ -243,8 +243,7 @@ function workersModel(ctx, model) {
 }
 
 // Google Gemini (бесплатный тариф, ключ GEMINI_API_KEY из Google AI Studio)
-function geminiModel(ctx) {
-  const model = ctx.cfg.geminiModel;
+function geminiModel(ctx, model) {
   return {
     id: `gemini:${model}`,
     name: "Gemini",
@@ -259,9 +258,42 @@ function geminiModel(ctx) {
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${data?.error?.message || ""}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${data?.error?.message || ""} ${JSON.stringify(data?.error?.details || [])}`);
       const parts = data?.candidates?.[0]?.content?.parts || [];
       return cleanup(parts.filter((p) => !p.thought).map((p) => p.text || "").join(""));
+    },
+  };
+}
+
+const geminiQuotaKey = model => `gemini_daily_quota:${model}`;
+const pacificDate = () => new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
+}).format(new Date());
+const isQuotaError = error => /HTTP 429\b|RESOURCE_EXHAUSTED|quota exceeded|quota failure/i.test(String(error));
+const isDailyQuotaError = error => /per.?day|per.?24.?hours|requests.?per.?day|\bRPD\b|daily/i.test(String(error));
+
+// Одна независимая цепочка чтения: запасная Gemini вызывается только после
+// исчерпания квоты основной. Дневную квоту помним между запусками Worker.
+function geminiFallbackModel(ctx) {
+  const names = ctx.cfg.geminiModels?.length ? ctx.cfg.geminiModels :
+    [ctx.cfg.geminiModel || "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+  return {
+    id: `gemini:${names.join(",")}`,
+    name: "Gemini",
+    async run(system, prompt, image, maxTokens) {
+      const errors = [];
+      for (const name of names) {
+        const key = geminiQuotaKey(name);
+        if (ctx.db && await ctx.db.getSetting(key) === pacificDate()) continue;
+        try {
+          return await geminiModel(ctx, name).run(system, prompt, image, maxTokens);
+        } catch (error) {
+          if (!isQuotaError(error)) throw error;
+          errors.push(`${name}: ${String(error)}`);
+          if (ctx.db && isDailyQuotaError(error)) await ctx.db.setSetting(key, pacificDate());
+        }
+      }
+      throw new Error(errors.length ? errors.join("; ") : "Дневная квота Gemini исчерпана");
     },
   };
 }
@@ -269,7 +301,7 @@ function geminiModel(ctx) {
 // Участники соревнования: Gemini (если есть ключ) и модели Workers AI
 function contestants(ctx) {
   const list = [];
-  if (ctx.cfg.geminiKey) list.push(geminiModel(ctx));
+  if (ctx.cfg.geminiKey) list.push(geminiFallbackModel(ctx));
   if (ctx.ai) {
     for (const m of ctx.cfg.aiModels) list.push(workersModel(ctx, m));
   }

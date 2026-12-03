@@ -46,7 +46,8 @@ function loadConfig(env) {
     labelHours: String(env.LABEL_HOURS || "09:00 23:00").trim(),
     labelRemindMinutes: Math.max(1, Math.min(60, Number(env.LABEL_REMIND_MINUTES) || 15)),
     geminiKey: String(env.GEMINI_API_KEY || "").trim(),
-    geminiModel: String(env.GEMINI_MODEL || "gemini-flash-latest").trim(),
+    geminiModels: [...new Set(String(env.GEMINI_MODELS || [env.GEMINI_MODEL || "gemini-2.5-flash", "gemini-2.5-flash-lite"].join(","))
+      .split(",").map(model => model.trim()).filter(Boolean))],
     repairTopic: parseTopicLink(env.REPAIR_TOPIC),
     exchangeTopic: parseTopicLink(env.EXCHANGE_TOPIC),
     importantTopic: parseTopicLink(env.IMPORTANT_TOPIC),
