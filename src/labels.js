@@ -17,15 +17,18 @@ const UNCONFIRMED_LABEL_READ=/Даты не подтверждены двумя 
 export function sessionButtons(ctx,run,index,sessionId) {
   const name=ctx.cfg.botUsername;
   const upload=ctx.cfg.labelMiniApp && /^[a-zA-Z0-9_]+$/.test(name||"")
-    ? {text:"📷 Загрузить фото",url:`https://t.me/${name}?startapp=label_${sessionId}`}
-    : {text:"📷 Загрузить фото",callback_data:`lu:${sessionId}`};
-  return {inline_keyboard:[[upload],[{text:"✅ Подтвердить",callback_data:`cl:${run}:lf:${index}`}],[{text:"↩️ Переснять",callback_data:`cl:${run}:lc:${index}`}]]};
+    ? {text:"📷 Камера / галерея",url:`https://t.me/${name}?startapp=label_${sessionId}`}
+    : {text:"ℹ️ Как отправить фото",callback_data:`lu:${sessionId}`};
+  return {inline_keyboard:[[upload],[{text:"✅ Завершить проверку",callback_data:`cl:${run}:lf:${index}`}],[
+    {text:"↩️ Переснять",callback_data:`cl:${run}:lc:${index}`},
+    {text:"✖️ Отменить",callback_data:`cl:${run}:lx:${index}`},
+  ]]};
 }
 export async function onLabelUploadButton(ctx,call) {
   const id=Number(call.data.split(":")[1]);
   const s=await ctx.db.one("SELECT * FROM label_sessions WHERE id=? AND status='active'",id);
   if(!s||s.user_id!==call.from.id||s.chat_id!==call.message.chat.id||s.prompt_id!==call.message.message_id) {await ctx.tg.answer(call.id,"Откройте свою проверку.",true);return;}
-  await ctx.tg.answer(call.id,"Отправьте JPG/PNG как файл через 📎 ответом на это сообщение. Фото с камеры тоже принимается.",true);
+  await ctx.tg.answer(call.id,"Отправьте фото прямо в эту тему — отвечать на сообщение бота не нужно. Если текст мелкий, выберите JPG/PNG как файл через 📎.",true);
 }
 const alarmButtons = id => ({inline_keyboard:[[
   {text:"✅ Использовано до срока",callback_data:`lal:${id}:used`},
@@ -300,9 +303,12 @@ export async function startLabelSession(ctx,run,index,item,call) {
   }
   const created=await ctx.db.run("INSERT OR IGNORE INTO label_sessions(run_id,item_index,chat_id,thread_id,user_id,user_name,created_at) VALUES(?,?,?,?,?,?,?)",run.id,index,run.chat_id,run.thread_id,call.from.id,fullName(call.from),nowIso());
   if (!created.changes) {await ctx.tg.answer(call.id,"Проверка уже запущена.",true);return;}
+  const photoGuide=ctx.cfg.labelMiniApp && /^[a-zA-Z0-9_]+$/.test(ctx.cfg.botUsername||"")
+    ? "Нажмите «Камера / галерея», снимите этикетку крупно и отправьте. Можно выбрать несколько фото."
+    : "Пришлите фото прямо в эту тему. Одну этикетку снимайте крупно; если даты мелкие, отправьте JPG/PNG как файл через 📎.";
   const sent=await ctx.tg.send(run.chat_id,
     `🏷 <b>${esc(labelZone(item).name)}</b>
-Пришлите фото ответом сюда. Если даты мелкие, отправьте JPG/PNG как файл через 📎.`,
+${photoGuide} После ответов бота нажмите «Завершить проверку».`,
     {thread:run.thread_id,replyTo:run.message_id,markup:sessionButtons(ctx,run.id,index,created.lastId)});
   if (!sent) {
     await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=?",created.lastId);
@@ -323,19 +329,30 @@ export async function cancelLabelSession(ctx,run,index,call) {
   await ctx.tg.answer(call.id,"Проверка отменена.");
 }
 
-// Фото-ответы и части альбома принимаем только от автора активной сессии.
+export async function retakeLabelSession(ctx,run,index,item,call) {
+  const session=await activeLabelSession(ctx,run.id,index);
+  if (!session || session.user_id!==call.from.id || session.status!=="active" || session.prompt_id!==call.message.message_id) {
+    await ctx.tg.answer(call.id,"Переснять может только участник, начавший проверку.",true);return;
+  }
+  const cancelled=await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=? AND status='active'",session.id);
+  if(!cancelled.changes) {await ctx.tg.answer(call.id,"Проверка уже изменена.",true);return;}
+  if(session.prompt_id) await ctx.tg.edit(run.chat_id,session.prompt_id,"↩️ Предыдущие фото исключены. Отправьте новые в проверку ниже.");
+  await startLabelSession(ctx,run,index,item,call);
+}
+
+// Фото, файлы и части альбома принимаем только от автора активной сессии.
 export async function handleLabelPhoto(ctx,msg) {
   const reply=msg.reply_to_message?.message_id;
   let session=reply?await ctx.db.one("SELECT s.* FROM label_sessions s JOIN checklist_runs r ON r.id=s.run_id WHERE s.chat_id=? AND s.prompt_id=? AND s.status='active' AND r.status='open'",msg.chat.id,reply):null;
   if (session && session.user_id!==msg.from.id) {await ctx.tg.reply(msg,"Фото должен отправить участник, начавший проверку.");return true;}
-  if (!session && !reply && msg.media_group_id && msg.photo?.length) {
+  const documentMime=String(msg.document?.mime_type||"").toLowerCase();
+  const isImageDocument=["image/jpeg","image/png"].includes(documentMime);
+  if (!session && !reply && (msg.photo?.length || isImageDocument)) {
     const sessions=await ctx.db.all("SELECT s.* FROM label_sessions s JOIN checklist_runs r ON r.id=s.run_id WHERE s.chat_id=? AND s.thread_id=? AND s.user_id=? AND s.status='active' AND r.status='open'",msg.chat.id,threadOf(msg),msg.from.id);
-    if (sessions.length>1) {await ctx.tg.reply(msg,"Ответьте на сообщение нужной проверки маркировки.");return true;}
+    if (sessions.length>1) {await ctx.tg.reply(msg,"У вас несколько проверок. Ответьте фото на сообщение нужной зоны.");return true;}
     session=sessions[0];
   }
   if (!session) return false;
-  const documentMime=String(msg.document?.mime_type||"").toLowerCase();
-  const isImageDocument=["image/jpeg","image/png"].includes(documentMime);
   if(!msg.photo?.length && !isImageDocument) {
     await ctx.tg.reply(msg,"Отправьте JPG или PNG как фотографию. Если текст мелкий, отправьте снимок как файл без сжатия. Для завершения нажмите кнопку проверки.");
     return true;

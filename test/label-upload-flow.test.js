@@ -1,0 +1,81 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {handleLabelPhoto, retakeLabelSession} from "../src/labels.js";
+import {handleLabelUpload, handleLabelUploadStatus, labelUploadPage} from "../src/label-upload.js";
+
+const session={id:7,user_id:12,chat_id:-100,thread_id:88,status:"active",prompt_id:201};
+const message=extra=>({message_id:301,date:0,chat:{id:-100},from:{id:12},message_thread_id:88,
+  photo:[{file_id:"small"},{file_id:"large"}],...extra});
+
+test("сотрудник отправляет обычное фото или файл в активную тему без ответа на бота",async()=>{
+ const saved=[],replies=[];
+ const ctx={db:{all:async()=>[session],run:async(_,...args)=>{saved.push(args);return {changes:1};}},
+  tg:{reply:async(_,text)=>replies.push(text)}};
+ assert.equal(await handleLabelPhoto(ctx,message()),true);
+ assert.equal(saved[0][1],"large");
+ assert.equal(await handleLabelPhoto(ctx,message({message_id:302,photo:undefined,
+   document:{file_id:"original",mime_type:"image/jpeg",file_size:1000}})),true);
+ assert.equal(saved[1][1],"original");
+ assert.deepEqual(replies,[]);
+});
+
+test("несколько проверок требуют ответа на сообщение нужной зоны",async()=>{
+ const replies=[];
+ const ctx={db:{all:async()=>[session,{...session,id:8,prompt_id:202}]},tg:{reply:async(_,text)=>replies.push(text)}};
+ assert.equal(await handleLabelPhoto(ctx,message()),true);
+ assert.match(replies[0],/несколько проверок/);
+});
+
+test("фото в другой теме или ответ на постороннее сообщение не захватывается",async()=>{
+ const ctx={db:{all:async()=>[],one:async()=>null},tg:{reply:async()=>{throw Error("unexpected reply");}}};
+ assert.equal(await handleLabelPhoto(ctx,message({message_thread_id:99})),false);
+ assert.equal(await handleLabelPhoto(ctx,message({reply_to_message:{message_id:999}})),false);
+});
+
+test("пересъёмка сразу открывает новую проверку и исключает прежние фото",async()=>{
+ let active=true;const edits=[],sends=[];
+ const ctx={cfg:{botUsername:"MyBot",labelMiniApp:true},ai:{},db:{
+  one:async()=>active?session:null,
+  run:async sql=>{
+   if(sql.includes("status='cancelled'"))active=false;
+   return {changes:1,lastId:8};
+  },
+ },tg:{edit:async(...args)=>edits.push(args),send:async(...args)=>{sends.push(args);return {message_id:401};},answer:async()=>{}}};
+ const run={id:1,chat_id:-100,thread_id:88,message_id:100};
+ const call={id:"cb",from:{id:12,first_name:"Ali"},message:{message_id:201,chat:{id:-100}}};
+ await retakeLabelSession(ctx,run,0,{text:"Маркировка на линии начинения"},call);
+ assert.match(edits[0][2],/Предыдущие фото исключены/);
+ assert.match(sends[0][1],/Нажмите «Камера \/ галерея»/);
+ assert.equal(sends[0][2].markup.inline_keyboard[0][0].url,"https://t.me/MyBot?startapp=label_8");
+});
+
+test("мини-приложение показывает зону и число отправленных фото",async()=>{
+ const token="test-token",timestamp=Math.floor(Date.now()/1000);
+ const fields={auth_date:String(timestamp),start_param:"label_7",user:JSON.stringify({id:12})};
+ const sign=async(key,data)=>{
+  const k=await crypto.subtle.importKey("raw",key,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(data)));
+ };
+ const secret=await sign(new TextEncoder().encode("WebAppData"),token);
+ const check=Object.entries(fields).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>key+"="+value).join("\n");
+ const hash=[...await sign(secret,check)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
+ const initData=new URLSearchParams({...fields,hash}).toString();
+ let sentDocument;
+ const ctx={cfg:{labelMiniApp:true,groupId:-100},db:{
+  one:async sql=>sql.includes("COUNT(*)")?{n:2}:{...session,
+   created_at:new Date().toISOString(),items:JSON.stringify([{text:"Маркировка на линии начинения"}]),item_index:0},
+  run:async()=>({changes:1}),
+ },tg:{safe:async(method,form)=>{assert.equal(method,"sendDocument");sentDocument=form.get("document");return {message_id:501,date:0,document:{file_id:"uploaded"}};}}};
+ const response=await handleLabelUploadStatus(ctx,new Request("https://bot.example/label-upload/status",{
+  method:"POST",body:JSON.stringify({initData})}),token);
+ assert.equal(response.status,200);
+ assert.deepEqual(await response.json(),{ok:true,zone:"Линия начинения",count:2,limit:30});
+ const form=new FormData();form.append("initData",initData);form.append("photo",new File([new Uint8Array([0xff,0xd8,0xff])],"label.jpg",{type:"image/jpeg"}));
+ const uploaded=await handleLabelUpload(ctx,new Request("https://bot.example/label-upload",{method:"POST",body:form}),token);
+ assert.deepEqual(await uploaded.json(),{ok:true,count:3});
+ assert.equal(sentDocument.type,"image/jpeg");
+ const html=await labelUploadPage().text();
+ assert.match(html,/Снять фото/);assert.match(html,/Выбрать из галереи/);
+ assert.match(html,/Отправляю фото/);
+ new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
+});

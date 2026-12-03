@@ -2,7 +2,7 @@
 // («В норме» / «Нарушение», замеры фото или числом), правка пунктов админом и напоминание после срока.
 import { ensureDefaultChecklist } from "./default-checklist.js";
 import { isChatAdmin } from "./photofix.js";
-import { isLabelItem, activeLabelSession, startLabelSession, cancelLabelSession, finishLabelSession } from "./labels.js";
+import { isLabelItem, activeLabelSession, startLabelSession, cancelLabelSession, retakeLabelSession, finishLabelSession } from "./labels.js";
 import { esc, fmtDt, fullName, localParts, mention, nowIso, parseDeadline, splitArgs, threadOf } from "./utils.js";
 
 const BATCH = 10;
@@ -477,8 +477,9 @@ export async function onChecklistButton(ctx, call) {
   const p = validIndex ? parseItem(items[index]) : null;
 
   if(run.kind==="label_standalone") {
-    if(!validIndex || !["lf","lc"].includes(action) || !isLabelItem(run,p)) {await ctx.tg.answer(call.id,"Действие недоступно.",true);return;}
-    if(action==="lc") await cancelLabelSession(ctx,run,index,call);
+    if(!validIndex || !["lf","lc","lx"].includes(action) || !isLabelItem(run,p)) {await ctx.tg.answer(call.id,"Действие недоступно.",true);return;}
+    if(action==="lc") await retakeLabelSession(ctx,run,index,p,call);
+    else if(action==="lx") await cancelLabelSession(ctx,run,index,call);
     else await finishLabelSession(ctx,run,index,p,call);
     return;
   }
@@ -500,13 +501,14 @@ export async function onChecklistButton(ctx, call) {
     return;
   }
 
-  if (["la", "lf", "lc"].includes(action)) {
+  if (["la", "lf", "lc", "lx"].includes(action)) {
     if (!isLabelItem(run, p)) {
       await ctx.tg.answer(call.id, "Это не пункт маркировки.", true);
       return;
     }
     if (action === "la") { await startLabelSession(ctx, run, index, p, call); return; }
-    if (action === "lc") { await cancelLabelSession(ctx, run, index, call); return; }
+    if (action === "lc") { await retakeLabelSession(ctx, run, index, p, call); return; }
+    if (action === "lx") { await cancelLabelSession(ctx, run, index, call); return; }
     if (!(await finishLabelSession(ctx, run, index, p, call))) return;
     const next = nextUnanswered(run, checksMap(await ctx.db.checklistChecks(run.id)), index);
     if (next >= 0) await ctx.db.setChecklistCursor(run.id, next);
