@@ -21,9 +21,9 @@ export async function validateLabelInitData(raw,token,now=Date.now()) {
   if(diff)return null;
   const date=Number(p.get("auth_date"))*1000;
   if(!Number.isFinite(date)||date>now+60000||now-date>8*3600000)return null;
-  const user=JSON.parse(p.get("user")||"null"), match=(p.get("start_param")||"").match(/^label_(\d+)$/);
+  const user=JSON.parse(p.get("user")||"null"), match=(p.get("start_param")||"").match(/^label_(\d+)(?:_(camera|gallery))?$/);
   if(!Number.isSafeInteger(user?.id)||!match)return null;
-  return {userId:user.id,sessionId:Number(match[1])};
+  return {userId:user.id,sessionId:Number(match[1]),mode:match[2]||"gallery"};
  } catch{return null;}
 }
 async function activeUploadSession(ctx,raw,token){
@@ -31,7 +31,7 @@ async function activeUploadSession(ctx,raw,token){
  if(!auth)return null;
  const s=await ctx.db.one("SELECT s.*,r.items FROM label_sessions s JOIN checklist_runs r ON r.id=s.run_id WHERE s.id=? AND s.user_id=? AND s.status='active' AND r.status='open'",auth.sessionId,auth.userId);
  if(!s||!s.prompt_id||Date.now()-Date.parse(s.created_at)>8*3600000||(ctx.cfg.groupId&&s.chat_id!==ctx.cfg.groupId))return null;
- return s;
+ return {...s,uploadMode:auth.mode};
 }
 export async function handleLabelUploadStatus(ctx,req,token){
  if(!ctx.cfg.labelMiniApp)return json({error:"Загрузка не подключена."},403);
@@ -40,7 +40,7 @@ export async function handleLabelUploadStatus(ctx,req,token){
  if(!s)return json({error:"Проверка закрыта. Откройте новую кнопку в Telegram."},403);
  const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=?",s.id);
  const item=JSON.parse(s.items)[s.item_index];
- return json({ok:true,zone:labelZone(item).name,count:count.n,limit:30});
+ return json({ok:true,zone:labelZone(item).name,count:count.n,limit:30,mode:s.uploadMode});
 }
 export async function handleLabelUpload(ctx,req,token){
  if(!ctx.cfg.labelMiniApp)return json({error:"Загрузка не подключена."},403);
@@ -65,27 +65,76 @@ export async function handleLabelUpload(ctx,req,token){
 }
 export function labelUploadPage(){
  const html=`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="https://telegram.org/js/telegram-web-app.js"></script><style>
- body{font:17px system-ui;margin:0;padding:20px;background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#222)}
- h1{font-size:23px;margin:2px 0 8px}#zone{font-weight:650;margin:0 0 14px}p{line-height:1.4;margin:12px 0}
- .action,button{display:block;width:100%;box-sizing:border-box;padding:18px;margin:12px 0;border:0;border-radius:14px;text-align:center;background:var(--tg-theme-button-color,#268bd2);color:var(--tg-theme-button-text-color,#fff);font:inherit;font-weight:650}
- .action:has(input:disabled),button:disabled{opacity:.5}.secondary{background:var(--tg-theme-secondary-bg-color,#e8e8e8);color:var(--tg-theme-text-color,#222)}
- input{display:none}#status{white-space:pre-wrap;padding:13px;border-radius:12px;background:var(--tg-theme-secondary-bg-color,#f3f3f3);min-height:26px}#status.error{color:#b42318}
- </style></head><body><h1>Фото маркировки</h1><p id="zone">Открываю проверку…</p><p>Снимите одну этикетку крупно, чтобы были видны название и все даты. Для двух наклеек на одной ёмкости снимите обе вместе.</p>
- <label class="action">📷 Снять фото<input id="camera" type="file" accept="image/*" capture="environment" disabled></label>
- <label class="action secondary">🖼 Выбрать из галереи<input id="gallery" type="file" accept="image/*" multiple disabled></label>
+ body{font:17px system-ui;margin:0;padding:16px;background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#222)}
+ h1{font-size:22px;margin:0 0 8px}#zone{font-weight:650;margin:0 0 10px}p{line-height:1.35;margin:10px 0}
+ .action,button{display:block;width:100%;box-sizing:border-box;padding:17px;margin:10px 0;border:0;border-radius:14px;text-align:center;background:var(--tg-theme-button-color,#268bd2);color:var(--tg-theme-button-text-color,#fff);font:inherit;font-weight:650}
+ button:disabled,.action.disabled{opacity:.5}.secondary{background:var(--tg-theme-secondary-bg-color,#e8e8e8);color:var(--tg-theme-text-color,#222)}
+ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}[hidden]{display:none!important}#status{white-space:pre-wrap;padding:12px;border-radius:12px;background:var(--tg-theme-secondary-bg-color,#f3f3f3);min-height:26px}#status.error{color:#b42318}
+ #cameraView{position:relative;width:100%;height:min(62vh,600px);overflow:hidden;border-radius:16px;background:#111}#preview,#shot{width:100%;height:100%;object-fit:cover}#shot{object-fit:contain}
+ #guide{position:absolute;left:5%;right:5%;top:31%;bottom:31%;border:3px solid #fff;border-radius:12px;box-shadow:0 0 0 100vmax #0008;pointer-events:none}
+ #guide span{position:absolute;top:-37px;left:0;right:0;text-align:center;color:#fff;font-size:15px;text-shadow:0 1px 3px #000}
+ .row{display:flex;gap:10px}.row button{flex:1}.hint{font-size:14px;opacity:.8}
+ </style></head><body><h1>Фото маркировки</h1><p id="zone">Открываю проверку…</p>
+ <section id="cameraPane" hidden><div id="cameraView"><video id="preview" autoplay playsinline muted></video><img id="shot" alt="Снятая маркировка" hidden><div id="guide"><span>Наклейка целиком внутри рамки</span></div></div>
+ <button id="shutter" disabled>📷 Снять маркировку</button><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div>
+ <label id="nativeCamera" class="action secondary">Обычная камера телефона<input id="camera" type="file" accept="image/*" capture="environment" disabled></label>
+ <p class="hint">Для двух наклеек на одной ёмкости поместите обе в рамку.</p></section>
+ <section id="galleryPane" hidden><p>Выберите фото этикетки. Можно выбрать несколько снимков сразу.</p><label class="action">🖼 Выбрать фото из альбома<input id="gallery" type="file" accept="image/*" multiple disabled></label></section>
  <p id="status" role="status" aria-live="polite">Проверяю доступ…</p><button id="close" class="secondary">Готово — вернуться в чат</button><script>
  const app=window.Telegram?.WebApp;app?.ready();app?.expand?.();
- const status=document.getElementById("status"),zone=document.getElementById("zone"),inputs=[document.getElementById("camera"),document.getElementById("gallery")],close=document.getElementById("close");
- let ready=false,count=0,limit=30;
+ const byId=id=>document.getElementById(id);
+ const status=byId("status"),zone=byId("zone"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send");
+ let ready=false,count=0,limit=30,stream=null,captured=null,shotUrl=null;
  function show(message,error=false){status.textContent=message;status.classList.toggle("error",error);}
- function allow(enabled){inputs.forEach(input=>input.disabled=!enabled);}
+ function allow(enabled){inputs.forEach(input=>input.disabled=!enabled);shutter.disabled=!enabled||!stream;}
  async function openSession(){
   if(!app?.initData){show("Откройте камеру кнопкой в Telegram.",true);return;}
   try{
    const res=await fetch("/label-upload/status",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData})});
    const data=await res.json();if(!res.ok||!data.ok)throw Error(data.error||"Проверка недоступна.");
    zone.textContent=data.zone;count=data.count;limit=data.limit;ready=true;allow(count<limit);
-   show(count<limit?"Отправлено фото: "+count+". Выберите камеру или галерею.":"Достигнут лимит "+limit+" фото. Вернитесь в чат.");
+   if(data.mode==="camera"){
+    byId("cameraPane").hidden=false;
+    if(count<limit)await startCamera();
+   }else{
+    byId("galleryPane").hidden=false;
+    if(count<limit){
+     show("Отправлено фото: "+count+". Выберите снимки из альбома.");
+     try{if(gallery.showPicker)gallery.showPicker();else gallery.click();}
+     catch{try{gallery.click();}catch{}}
+    }
+   }
+   if(count>=limit)show("Достигнут лимит "+limit+" фото. Вернитесь в чат.");
+  }catch(error){show(String(error.message),true);}
+ }
+ function stopCamera(){stream?.getTracks().forEach(track=>track.stop());stream=null;preview.srcObject=null;shutter.disabled=true;}
+ async function startCamera(){
+  try{
+   if(!navigator.mediaDevices?.getUserMedia)throw Error("Камера недоступна в Telegram на этом телефоне.");
+   stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:3840},height:{ideal:2160}},audio:false});
+   preview.srcObject=stream;await preview.play();shutter.disabled=false;
+   show("Наведите рамку на маркировку. Видны все строки дат — нажмите «Снять».");
+  }catch(error){stopCamera();show("Не удалось открыть камеру с рамкой. Нажмите «Обычная камера телефона».",true);}
+ }
+ function resetCapture(){
+  if(shotUrl)URL.revokeObjectURL(shotUrl);
+  shotUrl=null;captured=null;shot.removeAttribute("src");shot.hidden=true;preview.hidden=false;guide.hidden=false;
+  shutter.hidden=false;retry.hidden=true;send.hidden=true;shutter.disabled=!stream||count>=limit;
+ }
+ async function takePicture(){
+  if(!stream||!preview.videoWidth||!preview.videoHeight)return;
+  try{
+   const view=preview.getBoundingClientRect(),frame=guide.getBoundingClientRect();
+   const scale=Math.max(view.width/preview.videoWidth,view.height/preview.videoHeight);
+   const offsetX=(preview.videoWidth*scale-view.width)/2,offsetY=(preview.videoHeight*scale-view.height)/2;
+   const x=(frame.left-view.left+offsetX)/scale,y=(frame.top-view.top+offsetY)/scale,w=frame.width/scale,h=frame.height/scale;
+   const left=Math.max(0,x-w*.08),top=Math.max(0,y-h*.08),right=Math.min(preview.videoWidth,x+w*1.08),bottom=Math.min(preview.videoHeight,y+h*1.08);
+   const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(right-left));canvas.height=Math.max(1,Math.round(bottom-top));
+   canvas.getContext("2d").drawImage(preview,left,top,right-left,bottom-top,0,0,canvas.width,canvas.height);
+   const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",.92));canvas.width=0;canvas.height=0;
+   if(!blob)throw Error("Не удалось снять фото.");
+   captured=blob;shotUrl=URL.createObjectURL(blob);shot.src=shotUrl;shot.hidden=false;preview.hidden=true;guide.hidden=true;
+   shutter.hidden=true;retry.hidden=false;send.hidden=false;show("Проверьте: название и все даты видны. Отправьте фото или переснимите.");
   }catch(error){show(String(error.message),true);}
  }
  async function prepare(file){
@@ -113,9 +162,9 @@ export function labelUploadPage(){
    throw Error("Снимок больше 8 МБ после обработки. Уменьшите файл.");
   }finally{img.close?.();}
  }
- async function upload(e){
-  const list=Array.from(e.target.files||[]);if(!ready||!list.length)return;
-  allow(false);close.disabled=true;let done=0;
+ async function uploadFiles(list){
+  if(!ready||!list.length)return false;
+  allow(false);send.disabled=true;close.disabled=true;let done=0;
   try{
    for(const f of list){
     if(count>=limit)throw Error("Достигнут лимит "+limit+" фото.");
@@ -126,9 +175,13 @@ export function labelUploadPage(){
    }
    show("Готово: "+done+" фото. Результаты придут в эту тему. Можно снять ещё или вернуться в чат.");
   }catch(error){show("Отправлено: "+done+" из "+list.length+". "+String(error.message),true);}
-  finally{inputs.forEach(input=>input.value="");allow(ready&&count<limit);close.disabled=false;}
+  finally{inputs.forEach(input=>input.value="");allow(ready&&count<limit);send.disabled=false;close.disabled=false;}
+  return done===list.length;
  }
- inputs.forEach(input=>input.addEventListener("change",upload));close.onclick=()=>app?.close();openSession();
+ inputs.forEach(input=>input.addEventListener("change",event=>uploadFiles(Array.from(event.target.files||[]))));
+ shutter.onclick=takePicture;retry.onclick=()=>{resetCapture();show("Наведите рамку на маркировку и снимите ещё раз.");};
+ send.onclick=async()=>{if(captured&&await uploadFiles([captured])){resetCapture();show("Фото отправлено. Можно снять следующую этикетку или вернуться в чат.");}};
+ close.onclick=()=>{stopCamera();app?.close();};window.addEventListener("pagehide",stopCamera);openSession();
  </script></body></html>`;
  return new Response(html,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","referrer-policy":"no-referrer","x-content-type-options":"nosniff"}});
 }

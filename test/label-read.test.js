@@ -169,7 +169,8 @@ test("согласованные независимые чтения не зап
  assert.equal(retries,0);
 });
 test("upload button is optional secure mini app or chat fallback",()=>{
- assert.equal(sessionButtons({cfg:{labelMiniApp:true,botUsername:"MyBot"}},1,0,5).inline_keyboard[0][0].url,"https://t.me/MyBot?startapp=label_5");
+ assert.deepEqual(sessionButtons({cfg:{labelMiniApp:true,botUsername:"MyBot"}},1,0,5).inline_keyboard[0].map(button=>button.url),
+  ["https://t.me/MyBot?startapp=label_5_camera","https://t.me/MyBot?startapp=label_5_gallery"]);
  assert.equal(sessionButtons({cfg:{}},1,0,5).inline_keyboard[0][0].callback_data,"lu:5");
  assert.match(sessionButtons({cfg:{}},1,0,5).inline_keyboard[0][0].text,/Как отправить/);
 });

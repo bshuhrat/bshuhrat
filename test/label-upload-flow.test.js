@@ -45,13 +45,14 @@ test("пересъёмка сразу открывает новую провер
  const call={id:"cb",from:{id:12,first_name:"Ali"},message:{message_id:201,chat:{id:-100}}};
  await retakeLabelSession(ctx,run,0,{text:"Маркировка на линии начинения"},call);
  assert.match(edits[0][2],/Предыдущие фото исключены/);
- assert.match(sends[0][1],/Нажмите «Камера \/ галерея»/);
- assert.equal(sends[0][2].markup.inline_keyboard[0][0].url,"https://t.me/MyBot?startapp=label_8");
+ assert.match(sends[0][1],/Нажмите «Камера»/);
+ assert.deepEqual(sends[0][2].markup.inline_keyboard[0].map(button=>button.url),
+  ["https://t.me/MyBot?startapp=label_8_camera","https://t.me/MyBot?startapp=label_8_gallery"]);
 });
 
 test("мини-приложение показывает зону и число отправленных фото",async()=>{
  const token="test-token",timestamp=Math.floor(Date.now()/1000);
- const fields={auth_date:String(timestamp),start_param:"label_7",user:JSON.stringify({id:12})};
+ const fields={auth_date:String(timestamp),start_param:"label_7_camera",user:JSON.stringify({id:12})};
  const sign=async(key,data)=>{
   const k=await crypto.subtle.importKey("raw",key,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(data)));
@@ -69,13 +70,24 @@ test("мини-приложение показывает зону и число 
  const response=await handleLabelUploadStatus(ctx,new Request("https://bot.example/label-upload/status",{
   method:"POST",body:JSON.stringify({initData})}),token);
  assert.equal(response.status,200);
- assert.deepEqual(await response.json(),{ok:true,zone:"Линия начинения",count:2,limit:30});
+ assert.deepEqual(await response.json(),{ok:true,zone:"Линия начинения",count:2,limit:30,mode:"camera"});
+ const galleryFields={...fields,start_param:"label_7_gallery"};
+ const galleryCheck=Object.entries(galleryFields).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>key+"="+value).join("\n");
+ const galleryHash=[...await sign(secret,galleryCheck)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
+ const galleryStatus=await handleLabelUploadStatus(ctx,new Request("https://bot.example/label-upload/status",{
+  method:"POST",body:JSON.stringify({initData:new URLSearchParams({...galleryFields,hash:galleryHash}).toString()})}),token);
+ assert.equal((await galleryStatus.json()).mode,"gallery");
+ const tampered=await handleLabelUploadStatus(ctx,new Request("https://bot.example/label-upload/status",{
+  method:"POST",body:JSON.stringify({initData:initData.replace("_camera","_gallery")})}),token);
+ assert.equal(tampered.status,403);
  const form=new FormData();form.append("initData",initData);form.append("photo",new File([new Uint8Array([0xff,0xd8,0xff])],"label.jpg",{type:"image/jpeg"}));
  const uploaded=await handleLabelUpload(ctx,new Request("https://bot.example/label-upload",{method:"POST",body:form}),token);
  assert.deepEqual(await uploaded.json(),{ok:true,count:3});
  assert.equal(sentDocument.type,"image/jpeg");
  const html=await labelUploadPage().text();
- assert.match(html,/Снять фото/);assert.match(html,/Выбрать из галереи/);
+ assert.match(html,/Снять маркировку/);assert.match(html,/Выбрать фото из альбома/);
+ assert.match(html,/Наклейка целиком внутри рамки/);
+ assert.match(html,/getUserMedia/);assert.match(html,/gallery\.showPicker/);
  assert.match(html,/Отправляю фото/);
  new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
 });

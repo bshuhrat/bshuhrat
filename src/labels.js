@@ -17,9 +17,10 @@ const UNCONFIRMED_LABEL_READ=/Даты не подтверждены двумя 
 export function sessionButtons(ctx,run,index,sessionId) {
   const name=ctx.cfg.botUsername;
   const upload=ctx.cfg.labelMiniApp && /^[a-zA-Z0-9_]+$/.test(name||"")
-    ? {text:"📷 Камера / галерея",url:`https://t.me/${name}?startapp=label_${sessionId}`}
-    : {text:"ℹ️ Как отправить фото",callback_data:`lu:${sessionId}`};
-  return {inline_keyboard:[[upload],[{text:"✅ Завершить проверку",callback_data:`cl:${run}:lf:${index}`}],[
+    ? [{text:"📷 Камера",url:`https://t.me/${name}?startapp=label_${sessionId}_camera`},
+       {text:"🖼 Загрузить",url:`https://t.me/${name}?startapp=label_${sessionId}_gallery`}]
+    : [{text:"ℹ️ Как отправить фото",callback_data:`lu:${sessionId}`}];
+  return {inline_keyboard:[upload,[{text:"✅ Завершить проверку",callback_data:`cl:${run}:lf:${index}`}],[
     {text:"↩️ Переснять",callback_data:`cl:${run}:lc:${index}`},
     {text:"✖️ Отменить",callback_data:`cl:${run}:lx:${index}`},
   ]]};
@@ -304,7 +305,7 @@ export async function startLabelSession(ctx,run,index,item,call) {
   const created=await ctx.db.run("INSERT OR IGNORE INTO label_sessions(run_id,item_index,chat_id,thread_id,user_id,user_name,created_at) VALUES(?,?,?,?,?,?,?)",run.id,index,run.chat_id,run.thread_id,call.from.id,fullName(call.from),nowIso());
   if (!created.changes) {await ctx.tg.answer(call.id,"Проверка уже запущена.",true);return;}
   const photoGuide=ctx.cfg.labelMiniApp && /^[a-zA-Z0-9_]+$/.test(ctx.cfg.botUsername||"")
-    ? "Нажмите «Камера / галерея», снимите этикетку крупно и отправьте. Можно выбрать несколько фото."
+    ? "Нажмите «Камера» для съёмки маркировки в рамке или «Загрузить» для выбора фото из альбома."
     : "Пришлите фото прямо в эту тему. Одну этикетку снимайте крупно; если даты мелкие, отправьте JPG/PNG как файл через 📎.";
   const sent=await ctx.tg.send(run.chat_id,
     `🏷 <b>${esc(labelZone(item).name)}</b>
