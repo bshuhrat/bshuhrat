@@ -199,6 +199,13 @@ test("камера завершает ожидание зависших моде
  assert.equal(read.state,"unclear");
  assert.equal(read.dateRowsAgreed,false);
 });
+test("мини-приложение проверяет загруженные байты без скачивания фото из Telegram",async()=>{
+ const imageBytes=new Uint8Array([0xff,0xd8,0xff]);
+ const ctx={cfg:{aiModels:["first","second"]},tg:{download:async()=>{throw Error("Unexpected Telegram download");}},ai:{run:async()=>JSON.stringify({items:[a]})}};
+ const [read]=await readLabelImage(ctx,"uploaded","","",{zoneKey:"topping",fast:true,imageBytes});
+ assert.equal(read.dateRowsAgreed,true);
+ assert.equal(read.expiryRowAgreed,true);
+});
 test("ошибка первого провайдера не мешает перепроверить ответ доступного",async()=>{
  const calls=[];
  const ctx={cfg:{aiModels:["broken","available"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async model=>{

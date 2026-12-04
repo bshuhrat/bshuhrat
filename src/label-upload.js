@@ -61,9 +61,12 @@ export async function handleLabelUpload(ctx,req,token){
  form.append("reply_parameters",JSON.stringify({message_id:s.prompt_id,allow_sending_without_reply:true}));
  form.append("document",file,"label."+ (file.type==="image/png"?"png":"jpg"));
  form.append("disable_notification","true");
+ // Keep the validated upload bytes for the immediate check. A cron retry can
+ // still download the Telegram file if this Worker invocation is interrupted.
+ const imageBytes=new Uint8Array(await file.arrayBuffer());
  const msg=await ctx.tg.safe("sendDocument",form);
  if(!msg?.document?.file_id)return json({error:"Не удалось отправить фото."},502);
- if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id,s.uploadMode==="camera"?"mini_camera":"mini_gallery")))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
+ if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id,s.uploadMode==="camera"?"mini_camera":"mini_gallery",imageBytes)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
  return json({ok:true,count:n.n+1});
 }
 export async function handleLabelUploadUndo(ctx,req,token){
