@@ -20,10 +20,7 @@ export function sessionButtons(ctx,run,index,sessionId) {
     ? [{text:"📷 Камера",url:`https://t.me/${name}?startapp=label_${sessionId}_camera`},
        {text:"🖼 Загрузить",url:`https://t.me/${name}?startapp=label_${sessionId}_gallery`}]
     : [{text:"ℹ️ Как отправить фото",callback_data:`lu:${sessionId}`}];
-  return {inline_keyboard:[upload,[{text:"✅ Завершить проверку",callback_data:`cl:${run}:lf:${index}`}],[
-    {text:"↩️ Переснять",callback_data:`cl:${run}:lc:${index}`},
-    {text:"✖️ Отменить",callback_data:`cl:${run}:lx:${index}`},
-  ]]};
+  return {inline_keyboard:[upload,[{text:"✅ Завершить",callback_data:`cl:${run}:lf:${index}`}]]};
 }
 export async function onLabelUploadButton(ctx,call) {
   const id=Number(call.data.split(":")[1]);
@@ -268,7 +265,7 @@ export async function handleStandaloneLabelTrigger(ctx,msg) {
   if(!isStandaloneLabelTrigger(msg.text)) return false;
   if(!ctx.ai&&!ctx.cfg.geminiKey) {await ctx.tg.reply(msg,"Проверка фото временно недоступна.");return true;}
   const rows=standaloneLabelZones().map(({zone})=>[{text:zone.name,callback_data:`lz:${msg.from.id}:${zone.key}`}]);
-  await ctx.tg.send(msg.chat.id,"🏷 <b>Проверка маркировки</b>\nВыберите зону.",{thread:threadOf(msg),replyTo:msg.message_id,markup:{inline_keyboard:rows}});
+  await ctx.tg.send(msg.chat.id,"🏷 <b>Проверка маркировки</b>\nВыберите зону.",{thread:threadOf(msg),replyTo:msg.message_id,markup:{inline_keyboard:rows},silent:true});
   return true;
 }
 export async function onStandaloneLabelZone(ctx,call) {
@@ -304,13 +301,9 @@ export async function startLabelSession(ctx,run,index,item,call) {
   }
   const created=await ctx.db.run("INSERT OR IGNORE INTO label_sessions(run_id,item_index,chat_id,thread_id,user_id,user_name,created_at) VALUES(?,?,?,?,?,?,?)",run.id,index,run.chat_id,run.thread_id,call.from.id,fullName(call.from),nowIso());
   if (!created.changes) {await ctx.tg.answer(call.id,"Проверка уже запущена.",true);return;}
-  const photoGuide=ctx.cfg.labelMiniApp && /^[a-zA-Z0-9_]+$/.test(ctx.cfg.botUsername||"")
-    ? "Нажмите «Камера» для съёмки маркировки в рамке или «Загрузить» для выбора фото из альбома."
-    : "Пришлите фото прямо в эту тему. Одну этикетку снимайте крупно; если даты мелкие, отправьте JPG/PNG как файл через 📎.";
   const sent=await ctx.tg.send(run.chat_id,
-    `🏷 <b>${esc(labelZone(item).name)}</b>
-${photoGuide} После ответов бота нажмите «Завершить проверку».`,
-    {thread:run.thread_id,replyTo:run.message_id,markup:sessionButtons(ctx,run.id,index,created.lastId)});
+    `🏷 <b>${esc(labelZone(item).name)}</b>\nСнимайте или загружайте несколько маркировок подряд. Когда закончите, нажмите «Завершить».`,
+    {thread:run.thread_id,replyTo:run.message_id,markup:sessionButtons(ctx,run.id,index,created.lastId),silent:true});
   if (!sent) {
     await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=?",created.lastId);
     await ctx.tg.answer(call.id,"Не удалось открыть проверку.",true);return;
@@ -326,7 +319,8 @@ export async function cancelLabelSession(ctx,run,index,call) {
   }
   await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=? AND status='active'",session.id);
   if(run.kind==="label_standalone") await ctx.db.cancelChecklistRun(run.id);
-  if(session.prompt_id) await ctx.tg.edit(run.chat_id,session.prompt_id,"↩️ Проверка отменена. Запустите её заново или проверьте маркировки вручную.");
+  await discardSessionPhotos(ctx,session);
+  if(session.prompt_id) await ctx.tg.del(run.chat_id,session.prompt_id);
   await ctx.tg.answer(call.id,"Проверка отменена.");
 }
 
@@ -337,7 +331,8 @@ export async function retakeLabelSession(ctx,run,index,item,call) {
   }
   const cancelled=await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=? AND status='active'",session.id);
   if(!cancelled.changes) {await ctx.tg.answer(call.id,"Проверка уже изменена.",true);return;}
-  if(session.prompt_id) await ctx.tg.edit(run.chat_id,session.prompt_id,"↩️ Предыдущие фото исключены. Отправьте новые в проверку ниже.");
+  await discardSessionPhotos(ctx,session);
+  if(session.prompt_id) await ctx.tg.del(run.chat_id,session.prompt_id);
   await startLabelSession(ctx,run,index,item,call);
 }
 
@@ -368,12 +363,33 @@ export async function handleLabelPhoto(ctx,msg) {
 export async function enqueueLabelPhoto(ctx,session,msg,fileId=null) {
   const imageFileId=fileId||msg.photo?.at(-1)?.file_id||msg.document?.file_id;
   if(!imageFileId)return false;
-  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at) SELECT id,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=?)<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),session.id,session.id);
+  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at) SELECT id,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=? AND status!='discarded')<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),session.id,session.id);
   if(inserted.changes) {
     if(ctx.deferLabelJob) ctx.deferLabelJob(processLabelJobs(ctx,inserted.lastId));
     return true;
   }
   return !!(await ctx.db.one("SELECT id FROM label_photos WHERE session_id=? AND message_id=?",session.id,msg.message_id));
+}
+
+export async function undoLastLabelPhoto(ctx,session) {
+  const photo=await ctx.db.one("SELECT * FROM label_photos WHERE session_id=? AND status!='discarded' ORDER BY id DESC LIMIT 1",session.id);
+  if(!photo)return {ok:false,error:"Пока нет фото для удаления."};
+  const changed=await ctx.db.run("UPDATE label_photos SET status='discarded',lease_until=NULL WHERE id=? AND session_id=? AND status!='discarded' AND EXISTS (SELECT 1 FROM label_sessions WHERE id=? AND status='active')",photo.id,session.id,session.id);
+  if(!changed.changes)return {ok:false,error:"Проверка уже закрыта. Откройте новую."};
+  let replyIds=[];
+  try{replyIds=JSON.parse(photo.result_message_ids||"[]");}catch{}
+  let removed=true;
+  for(const id of [photo.message_id,...replyIds]) if(Number.isSafeInteger(id) && !(await ctx.tg.del(session.chat_id,id))) removed=false;
+  const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",session.id);
+  return {ok:true,count:count.n,removed};
+}
+async function discardSessionPhotos(ctx,session){
+  const photos=await ctx.db.all("SELECT * FROM label_photos WHERE session_id=? AND status!='discarded'",session.id);
+  for(const photo of photos){
+    await ctx.db.run("UPDATE label_photos SET status='discarded',lease_until=NULL WHERE id=?",photo.id);
+    let replies=[];try{replies=JSON.parse(photo.result_message_ids||"[]");}catch{}
+    for(const id of [photo.message_id,...replies]) if(Number.isSafeInteger(id)) await ctx.tg.del(session.chat_id,id);
+  }
 }
 
 function tempRangeText(range) {
@@ -538,7 +554,16 @@ export async function processLabelJobs(ctx,photoId=null) {
     const checkedAt=Date.now();
     const classified=normalized.map(i=>evaluateLabel(i,labelTimezone(ctx),checkedAt,zone,observed,hours,ctx.cfg.labelRemindMinutes));
     for(let i=0;i<classified.length;i+=6) {
-      await ctx.tg.send(job.chat_id,classified.slice(i,i+6).map(r=>displayLabel(r,labelTimezone(ctx),checkedAt)).join("\n\n"),{thread:job.thread_id,replyTo:job.message_id});
+      const sent=await ctx.tg.send(job.chat_id,classified.slice(i,i+6).map(r=>displayLabel(r,labelTimezone(ctx),checkedAt)).join("\n\n"),{thread:job.thread_id,replyTo:job.message_id,silent:true});
+      if(sent?.message_id){
+        const current=await ctx.db.one("SELECT status,result_message_ids FROM label_photos WHERE id=?",job.id);
+        if(current?.status==="done"){
+          let ids=[];try{ids=JSON.parse(current.result_message_ids||"[]");}catch{}
+          ids.push(sent.message_id);
+          const recorded=await ctx.db.run("UPDATE label_photos SET result_message_ids=? WHERE id=? AND status='done'",JSON.stringify(ids),job.id);
+          if(!recorded.changes) await ctx.tg.del(job.chat_id,sent.message_id);
+        }else await ctx.tg.del(job.chat_id,sent.message_id);
+      }
     }
   }));
 }
@@ -549,7 +574,7 @@ export async function finishLabelSession(ctx,run,index,item,call) {
   const locked=await ctx.db.run("UPDATE label_sessions SET status='finalizing' WHERE id=? AND status='active'",session.id);
   if(!locked.changes) {await ctx.tg.answer(call.id,"Проверка уже завершается.");return false;}
   try {
-    const photos=await ctx.db.all("SELECT * FROM label_photos WHERE session_id=? ORDER BY id",session.id);
+    const photos=await ctx.db.all("SELECT * FROM label_photos WHERE session_id=? AND status!='discarded' ORDER BY id",session.id);
     if(!photos.length || photos.some(p=>p.status!=="done")) {
       await ctx.db.run("UPDATE label_sessions SET status='active' WHERE id=?",session.id);
       await ctx.tg.answer(call.id,!photos.length?"Сначала отправьте фото.":"Дождитесь обработки всех фотографий.",true);return false;

@@ -6,7 +6,7 @@ import { DEFAULT_AI_MODELS } from "./reports.js";
 import { runScheduled } from "./scheduler.js";
 import { Telegram } from "./telegram.js";
 import { parseTopicLink } from "./utils.js";
-import { labelUploadPage, handleLabelUpload, handleLabelUploadStatus } from "./label-upload.js";
+import { labelUploadPage, handleLabelUpload, handleLabelUploadStatus, handleLabelUploadUndo } from "./label-upload.js";
 
 let botUsername = null;
 
@@ -214,6 +214,8 @@ export default {
     if(url.pathname==="/label-upload" && request.method==="GET") return labelUploadPage();
     if(url.pathname==="/label-upload/status" && request.method==="POST")
       return handleLabelUploadStatus(await makeContext(env),request,tokenOf(env));
+    if(url.pathname==="/label-upload/undo" && request.method==="POST")
+      return handleLabelUploadUndo(await makeContext(env),request,tokenOf(env));
     if(url.pathname==="/label-upload" && request.method==="POST") {
       const context=await makeContext(env);
       if(executionCtx?.waitUntil) context.deferLabelJob=job=>executionCtx.waitUntil(job.catch(e=>console.error("Label job:",String(e))));

@@ -1,4 +1,4 @@
-import { enqueueLabelPhoto, labelZone } from "./labels.js";
+import { enqueueLabelPhoto, labelZone, undoLastLabelPhoto } from "./labels.js";
 
 const enc=new TextEncoder();
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json","cache-control":"no-store"}});
@@ -38,7 +38,7 @@ export async function handleLabelUploadStatus(ctx,req,token){
  let body;try{body=await req.json();}catch{return json({error:"Откройте камеру через кнопку Telegram."},400);}
  const s=await activeUploadSession(ctx,String(body?.initData||""),token);
  if(!s)return json({error:"Проверка закрыта. Откройте новую кнопку в Telegram."},403);
- const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=?",s.id);
+ const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",s.id);
  const item=JSON.parse(s.items)[s.item_index];
  return json({ok:true,zone:labelZone(item).name,count:count.n,limit:30,mode:s.uploadMode});
 }
@@ -51,17 +51,26 @@ export async function handleLabelUpload(ctx,req,token){
  if(!s)return json({error:"Проверка закрыта. Откройте новую кнопку в Telegram."},403);
  const file=data.get("photo");
  if(!file||typeof file==="string"||file.size<1||file.size>8*1024*1024||!["image/jpeg","image/png"].includes(file.type))return json({error:"Выберите JPG или PNG до 8 МБ."},400);
- const n=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=?",s.id);
+ const n=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",s.id);
  if(n.n>=30)return json({error:"Лимит 30 фото."},409);
  const form=new FormData();
  form.append("chat_id",String(s.chat_id));
  if(s.thread_id)form.append("message_thread_id",String(s.thread_id));
  form.append("reply_parameters",JSON.stringify({message_id:s.prompt_id,allow_sending_without_reply:true}));
  form.append("document",file,"label."+ (file.type==="image/png"?"png":"jpg"));
+ form.append("disable_notification","true");
  const msg=await ctx.tg.safe("sendDocument",form);
  if(!msg?.document?.file_id)return json({error:"Не удалось отправить фото."},502);
  if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
  return json({ok:true,count:n.n+1});
+}
+export async function handleLabelUploadUndo(ctx,req,token){
+ if(!ctx.cfg.labelMiniApp)return json({error:"Загрузка не подключена."},403);
+ let body;try{body=await req.json();}catch{return json({error:"Откройте проверку через Telegram."},400);}
+ const s=await activeUploadSession(ctx,String(body?.initData||""),token);
+ if(!s)return json({error:"Проверка закрыта. Откройте новую кнопку в Telegram."},403);
+ const result=await undoLastLabelPhoto(ctx,s);
+ return json(result,result.ok?200:409);
 }
 export function labelUploadPage(){
  const html=`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="https://telegram.org/js/telegram-web-app.js"></script><style>
@@ -77,22 +86,22 @@ export function labelUploadPage(){
  </style></head><body><h1>Фото маркировки</h1><p id="zone">Открываю проверку…</p>
  <section id="cameraPane" hidden><div id="cameraView"><video id="preview" autoplay playsinline muted></video><img id="shot" alt="Снятая маркировка" hidden><div id="guide"><span>Наклейка целиком внутри рамки</span></div></div>
  <button id="shutter" disabled>📷 Снять маркировку</button><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div>
- <label id="nativeCamera" class="action secondary">Обычная камера телефона<input id="camera" type="file" accept="image/*" capture="environment" disabled></label>
+ <label id="nativeCamera" class="action secondary" hidden>Обычная камера телефона<input id="camera" type="file" accept="image/*" capture="environment" disabled></label>
  <p class="hint">Для двух наклеек на одной ёмкости поместите обе в рамку.</p></section>
  <section id="galleryPane" hidden><p>Выберите фото этикетки. Можно выбрать несколько снимков сразу.</p><label class="action">🖼 Выбрать фото из альбома<input id="gallery" type="file" accept="image/*" multiple disabled></label></section>
- <p id="status" role="status" aria-live="polite">Проверяю доступ…</p><button id="close" class="secondary">Готово — вернуться в чат</button><script>
+ <p id="status" role="status" aria-live="polite">Проверяю доступ…</p><button id="undo" class="secondary" disabled>↩️ Удалить последнее фото</button><button id="close" class="secondary">Вернуться в чат</button><script>
  const app=window.Telegram?.WebApp;app?.ready();app?.expand?.();
  const byId=id=>document.getElementById(id);
- const status=byId("status"),zone=byId("zone"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send");
+ const status=byId("status"),zone=byId("zone"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send");
  let ready=false,count=0,limit=30,stream=null,captured=null,shotUrl=null;
  function show(message,error=false){status.textContent=message;status.classList.toggle("error",error);}
- function allow(enabled){inputs.forEach(input=>input.disabled=!enabled);shutter.disabled=!enabled||!stream;}
+ function allow(enabled){inputs.forEach(input=>input.disabled=!enabled||count>=limit);shutter.disabled=!enabled||!stream||count>=limit;undo.disabled=!enabled||count<1;}
  async function openSession(){
   if(!app?.initData){show("Откройте камеру кнопкой в Telegram.",true);return;}
   try{
    const res=await fetch("/label-upload/status",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData})});
    const data=await res.json();if(!res.ok||!data.ok)throw Error(data.error||"Проверка недоступна.");
-   zone.textContent=data.zone;count=data.count;limit=data.limit;ready=true;allow(count<limit);
+   zone.textContent=data.zone;count=data.count;limit=data.limit;ready=true;allow(true);
    if(data.mode==="camera"){
     byId("cameraPane").hidden=false;
     if(count<limit)await startCamera();
@@ -114,7 +123,7 @@ export function labelUploadPage(){
    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:3840},height:{ideal:2160}},audio:false});
    preview.srcObject=stream;await preview.play();shutter.disabled=false;
    show("Наведите рамку на маркировку. Видны все строки дат — нажмите «Снять».");
-  }catch(error){stopCamera();show("Не удалось открыть камеру с рамкой. Нажмите «Обычная камера телефона».",true);}
+  }catch(error){stopCamera();byId("nativeCamera").hidden=false;show("Не удалось открыть камеру с рамкой. Нажмите «Обычная камера телефона».",true);}
  }
  function resetCapture(){
   if(shotUrl)URL.revokeObjectURL(shotUrl);
@@ -175,10 +184,20 @@ export function labelUploadPage(){
    }
    show("Готово: "+done+" фото. Результаты придут в эту тему. Можно снять ещё или вернуться в чат.");
   }catch(error){show("Отправлено: "+done+" из "+list.length+". "+String(error.message),true);}
-  finally{inputs.forEach(input=>input.value="");allow(ready&&count<limit);send.disabled=false;close.disabled=false;}
+  finally{inputs.forEach(input=>input.value="");allow(ready);send.disabled=false;close.disabled=false;}
   return done===list.length;
  }
  inputs.forEach(input=>input.addEventListener("change",event=>uploadFiles(Array.from(event.target.files||[]))));
+ undo.onclick=async()=>{
+  if(!ready||count<1)return;
+  allow(false);close.disabled=true;
+  try{
+   const r=await fetch("/label-upload/undo",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData})});
+   const data=await r.json();if(!r.ok||!data.ok)throw Error(data.error||"Не удалось удалить фото.");
+   count=data.count;show(data.removed?"Последнее фото и его ответ удалены. Осталось: "+count+".":"Фото исключено из проверки, но Telegram не удалил сообщение. Удалите его вручную.",!data.removed);
+  }catch(error){show(String(error.message),true);}
+  finally{allow(ready);close.disabled=false;}
+ };
  shutter.onclick=takePicture;retry.onclick=()=>{resetCapture();show("Наведите рамку на маркировку и снимите ещё раз.");};
  send.onclick=async()=>{if(captured&&await uploadFiles([captured])){resetCapture();show("Фото отправлено. Можно снять следующую этикетку или вернуться в чат.");}};
  close.onclick=()=>{stopCamera();app?.close();};window.addEventListener("pagehide",stopCamera);openSession();

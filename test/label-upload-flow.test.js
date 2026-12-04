@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {handleLabelPhoto, retakeLabelSession} from "../src/labels.js";
-import {handleLabelUpload, handleLabelUploadStatus, labelUploadPage} from "../src/label-upload.js";
+import {handleLabelUpload, handleLabelUploadStatus, handleLabelUploadUndo, labelUploadPage} from "../src/label-upload.js";
 
 const session={id:7,user_id:12,chat_id:-100,thread_id:88,status:"active",prompt_id:201};
 const message=extra=>({message_id:301,date:0,chat:{id:-100},from:{id:12},message_thread_id:88,
@@ -33,19 +33,22 @@ test("фото в другой теме или ответ на посторон�
 });
 
 test("пересъёмка сразу открывает новую проверку и исключает прежние фото",async()=>{
- let active=true;const edits=[],sends=[];
+ let active=true;const deleted=[],sends=[];
  const ctx={cfg:{botUsername:"MyBot",labelMiniApp:true},ai:{},db:{
   one:async()=>active?session:null,
+  all:async()=>[{id:3,message_id:301,result_message_ids:"[302]"}],
   run:async sql=>{
    if(sql.includes("status='cancelled'"))active=false;
    return {changes:1,lastId:8};
   },
- },tg:{edit:async(...args)=>edits.push(args),send:async(...args)=>{sends.push(args);return {message_id:401};},answer:async()=>{}}};
+ },tg:{del:async(_,id)=>deleted.push(id),send:async(...args)=>{sends.push(args);return {message_id:401};},answer:async()=>{}}};
  const run={id:1,chat_id:-100,thread_id:88,message_id:100};
  const call={id:"cb",from:{id:12,first_name:"Ali"},message:{message_id:201,chat:{id:-100}}};
  await retakeLabelSession(ctx,run,0,{text:"Маркировка на линии начинения"},call);
- assert.match(edits[0][2],/Предыдущие фото исключены/);
- assert.match(sends[0][1],/Нажмите «Камера»/);
+ assert.deepEqual(deleted,[301,302,201]);
+ assert.match(sends[0][1],/несколько маркировок подряд/);
+ assert.equal(sends[0][2].silent,true);
+ assert.equal(sends[0][2].markup.inline_keyboard.length,2);
  assert.deepEqual(sends[0][2].markup.inline_keyboard[0].map(button=>button.url),
   ["https://t.me/MyBot?startapp=label_8_camera","https://t.me/MyBot?startapp=label_8_gallery"]);
 });
@@ -84,10 +87,30 @@ test("мини-приложение показывает зону и число 
  const uploaded=await handleLabelUpload(ctx,new Request("https://bot.example/label-upload",{method:"POST",body:form}),token);
  assert.deepEqual(await uploaded.json(),{ok:true,count:3});
  assert.equal(sentDocument.type,"image/jpeg");
+ assert.equal(ctx.cfg.labelMiniApp,true);
  const html=await labelUploadPage().text();
  assert.match(html,/Снять маркировку/);assert.match(html,/Выбрать фото из альбома/);
  assert.match(html,/Наклейка целиком внутри рамки/);
  assert.match(html,/getUserMedia/);assert.match(html,/gallery\.showPicker/);
  assert.match(html,/Отправляю фото/);
  new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
+});
+
+test("удаление последнего фото исключает его из проверки и удаляет ответ",async()=>{
+ const token="test-token",auth_date=String(Math.floor(Date.now()/1000)),user=JSON.stringify({id:12});
+ const values={auth_date,start_param:"label_7_camera",user};
+ const sign=async(key,data)=>{const k=await crypto.subtle.importKey("raw",key,{name:"HMAC",hash:"SHA-256"},false,["sign"]);return new Uint8Array(await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(data)));};
+ const secret=await sign(new TextEncoder().encode("WebAppData"),token);
+ const check=Object.entries(values).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>k+"="+v).join("\n");
+ const hash=[...await sign(secret,check)].map(x=>x.toString(16).padStart(2,"0")).join("");
+ const initData=new URLSearchParams({...values,hash}).toString();
+ const deleted=[],queries=[];
+ const ctx={cfg:{labelMiniApp:true,groupId:-100},db:{
+  one:async sql=>sql.includes("COUNT(*)")?{n:1}:sql.includes("FROM label_photos")?{id:5,message_id:601,result_message_ids:"[602]"}:{...session,created_at:new Date().toISOString(),items:JSON.stringify([{text:"Маркировка на линии начинения"}]),item_index:0},
+  run:async(sql)=>{queries.push(sql);return {changes:1};},
+ },tg:{del:async(_,id)=>{deleted.push(id);return true;}}};
+ const response=await handleLabelUploadUndo(ctx,new Request("https://bot.example/label-upload/undo",{method:"POST",body:JSON.stringify({initData})}),token);
+ assert.deepEqual(await response.json(),{ok:true,count:1,removed:true});
+ assert.deepEqual(deleted,[601,602]);
+ assert.ok(queries.some(sql=>sql.includes("status='discarded'")));
 });

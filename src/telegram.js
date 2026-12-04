@@ -40,8 +40,9 @@ export class Telegram {
     }
   }
 
-  send(chatId, text, { thread = 0, replyTo = null, markup = null } = {}) {
+  send(chatId, text, { thread = 0, replyTo = null, markup = null, silent = false } = {}) {
     const params = { chat_id: chatId, text, parse_mode: "HTML", link_preview_options: { is_disabled: true } };
+    if (silent) params.disable_notification = true;
     if (thread) params.message_thread_id = thread;
     if (replyTo) params.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
     if (markup) params.reply_markup = markup;
