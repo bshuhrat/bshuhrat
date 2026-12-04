@@ -582,7 +582,8 @@ export async function processLabelJobs(ctx,photoId=null) {
       const result=evaluateLabel(item,tz,checkedAt,zone,observed,hours,ctx.cfg.labelRemindMinutes);
       return withDuplicateConcern(result,repeated[i]);
     });
-    const summary={status:classified.some(r=>r.status==="critical")?"bad":classified.some(r=>r.status==="review")?"review":"ok",items:classified.map(r=>({name:r.name,expires:r.expires,issue:r.issue||"",verdict:labelDisplayLines(r,tz,checkedAt)[0]}))};
+    const summaryItems=classified.map(r=>({name:r.name,expires:r.expires,issue:r.issue||"",verdict:labelDisplayLines(r,tz,checkedAt)[0]}));
+    const summary={status:summaryItems.some(r=>r.verdict==="НЕ ПРОХОДИТ")?"bad":summaryItems.some(r=>r.verdict==="ПРОВЕРИТЬ")?"review":"ok",items:summaryItems};
     const saved=await ctx.db.run("UPDATE label_photos SET status='done',result=?,result_summary=?,lease_until=NULL WHERE id=? AND status='processing' AND lease_until=?",JSON.stringify(normalized),JSON.stringify(summary),job.id,lease);
     const session=await ctx.db.one("SELECT status FROM label_sessions WHERE id=?",job.session_id);
     if(!saved.changes || session?.status!=="active") return;
