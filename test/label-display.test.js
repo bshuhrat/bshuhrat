@@ -27,6 +27,13 @@ test("подтверждённая нормальная маркировка —
  assert.doesNotMatch(message,/режим|температур|°C|замер|дефрост/i);
  assert.equal(message.split("\n").length,1);
 });
+test("совпавшее начальное время показывает оранжевое подозрение",()=>{
+ const at=Date.parse("2026-12-02T00:04:00Z"),result=evaluateLabel(confirmed,tz,at,zone,at,hours);
+ const message=displayLabel({...result,status:"review",duplicateStart:true,issue:"Совпадает начальная дата и время у того же продукта — проверьте повторную маркировку"},tz,at);
+ assert.match(message,/ПРОВЕРИТЬ/);
+ assert.match(message,/Совпадает начальная дата и время/);
+ assert.doesNotMatch(message,/ПРОХОДИТ/);
+});
 test("отсутствующий год требует проверки, но не красного нарушения",()=>{
  const message=check({...item,dateRows:["01.12.26, 09:03","02.12 03:03"]});
  assert.match(message,/ПРОВЕРИТЬ/);

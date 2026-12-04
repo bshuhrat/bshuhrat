@@ -438,7 +438,7 @@ function labelAuditLines(r,tz,now,uncertain=false) {
   const confirmedViolation=r.status==="critical"||!uncertain&&dateConfirmed&&dateStructureBad||!uncertain&&r.expiryRowAgreed===true&&expiryBad||temperatureConfirmed&&temperatureBad||!uncertain&&measuredBad||!uncertain&&productMismatch||!uncertain&&zoneMismatch;
   // This verdict covers the label. An opaque container or absent thermometer
   // is not an OCR failure; an observed mismatch still blocks acceptance.
-  const markingConfirmed=namedLabel&&r.readingState==="ok"&&r.status!=="critical"&&dateStructureOkay&&expiryActive&&temperatureFits&&dateConfirmed&&temperatureConfirmed&&!productMismatch&&!zoneMismatch&&r.expectedZone!=="unknown"&&!r.zoneProductUnknown&&!r.rowMappingConflict&&!thawMismatch&&!uncertain&&!(r.sauceWarnings?.length);
+  const markingConfirmed=namedLabel&&r.readingState==="ok"&&r.status!=="critical"&&!r.duplicateStart&&dateStructureOkay&&expiryActive&&temperatureFits&&dateConfirmed&&temperatureConfirmed&&!productMismatch&&!zoneMismatch&&r.expectedZone!=="unknown"&&!r.zoneProductUnknown&&!r.rowMappingConflict&&!thawMismatch&&!uncertain&&!(r.sauceWarnings?.length);
   const verdict=confirmedViolation?"НЕ ПРОХОДИТ":markingConfirmed?"ПРОХОДИТ":"ПРОВЕРИТЬ";
   lines.push(verdict);
 
@@ -486,6 +486,7 @@ function labelAuditLines(r,tz,now,uncertain=false) {
       :"Дефростация не завершена; проверьте, допустимо ли хранение в этой зоне.");
   }
   if(r.zoneProductUnknown)lines.push("Назначение продукта для этой зоны не подтверждено.");
+  if(/Совпадает начальная дата и время/.test(issue))lines.push("Совпадает начальная дата и время у того же продукта — проверьте повторную маркировку.");
   if(!namedLabel)lines.push("Название на этикетке не прочитано. Переснимите этикетку крупно.");
   for(const warning of r.sauceWarnings||[])if(!sauceLimitShown||!/Срок на раскатке позже холодильного срока/.test(warning))lines.push(esc(warning));
   if(verdict==="ПРОВЕРИТЬ"&&!lines.slice(1).length)lines.push("Маркировка не подтверждена. Проверьте этикетку крупно.");
@@ -532,7 +533,7 @@ export function duplicateLabelStarts(items,previous=[]){
   });
 }
 function withDuplicateConcern(result,repeated){
-  return repeated&&result.status!=="critical"?{...result,status:"review",alarm:null,issue:[result.issue,"Совпадает начальная дата и время у того же продукта — проверьте повторную маркировку"].filter(Boolean).join("; ")}:result;
+  return repeated&&result.status!=="critical"?{...result,status:"review",duplicateStart:true,alarm:null,issue:[result.issue,"Совпадает начальная дата и время у того же продукта — проверьте повторную маркировку"].filter(Boolean).join("; ")}:result;
 }
 
 // Список приоритетов FEFO, не доказательство фактического порядка использования.
