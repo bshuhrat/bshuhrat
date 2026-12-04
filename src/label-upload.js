@@ -39,8 +39,10 @@ export async function handleLabelUploadStatus(ctx,req,token){
  const s=await activeUploadSession(ctx,String(body?.initData||""),token);
  if(!s)return json({error:"Проверка закрыта. Откройте новую кнопку в Telegram."},403);
  const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",s.id);
+ const latest=await ctx.db.one("SELECT id,status,result_summary FROM label_photos WHERE session_id=? AND status!='discarded' ORDER BY id DESC LIMIT 1",s.id);
  const item=JSON.parse(s.items)[s.item_index];
- return json({ok:true,zone:labelZone(item).name,count:count.n,limit:30,mode:s.uploadMode});
+ let result=null;try{result=JSON.parse(latest?.result_summary||"null");}catch{}
+ return json({ok:true,zone:labelZone(item).name,count:count.n,limit:30,mode:s.uploadMode,latest:latest?{id:latest.id,status:latest.status,result}:null});
 }
 export async function handleLabelUpload(ctx,req,token){
  if(!ctx.cfg.labelMiniApp)return json({error:"Загрузка не подключена."},403);
@@ -61,7 +63,7 @@ export async function handleLabelUpload(ctx,req,token){
  form.append("disable_notification","true");
  const msg=await ctx.tg.safe("sendDocument",form);
  if(!msg?.document?.file_id)return json({error:"Не удалось отправить фото."},502);
- if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
+ if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id,"mini_app")))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
  return json({ok:true,count:n.n+1});
 }
 export async function handleLabelUploadUndo(ctx,req,token){
@@ -81,10 +83,13 @@ export function labelUploadPage(){
  input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}[hidden]{display:none!important}#status{white-space:pre-wrap;padding:12px;border-radius:12px;background:var(--tg-theme-secondary-bg-color,#f3f3f3);min-height:26px}#status.error{color:#b42318}
  #cameraView{position:relative;width:100%;height:min(62vh,600px);overflow:hidden;border-radius:16px;background:#111}#preview,#shot{width:100%;height:100%;object-fit:cover}#shot{object-fit:contain}
  #guide{position:absolute;left:5%;right:5%;top:31%;bottom:31%;border:3px solid #fff;border-radius:12px;box-shadow:0 0 0 100vmax #0008;pointer-events:none}
+ #guide.ok{border-color:#28c76f}#guide.bad{border-color:#ed3545}#guide.review{border-color:#ffab2d}
+ #scanBadge{position:absolute;left:5%;right:5%;bottom:5%;padding:10px;border-radius:10px;background:#111c;color:#fff;text-align:center;font-weight:700}
+ #scanBadge.ok{background:#087d3c}#scanBadge.bad{background:#af1728}#scanBadge.review{background:#9e6100}
  #guide span{position:absolute;top:-37px;left:0;right:0;text-align:center;color:#fff;font-size:15px;text-shadow:0 1px 3px #000}
  .row{display:flex;gap:10px}.row button{flex:1}.hint{font-size:14px;opacity:.8}
  </style></head><body><h1>Фото маркировки</h1><p id="zone">Открываю проверку…</p>
- <section id="cameraPane" hidden><div id="cameraView"><video id="preview" autoplay playsinline muted></video><img id="shot" alt="Снятая маркировка" hidden><div id="guide"><span>Наклейка целиком внутри рамки</span></div></div>
+ <section id="cameraPane" hidden><div id="cameraView"><video id="preview" autoplay playsinline muted></video><img id="shot" alt="Снятая маркировка" hidden><div id="guide"><span>Наклейка целиком внутри рамки</span></div><div id="scanBadge">Наведите камеру на маркировку</div></div>
  <button id="shutter" disabled>📷 Снять маркировку</button><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div>
  <label id="nativeCamera" class="action secondary" hidden>Обычная камера телефона<input id="camera" type="file" accept="image/*" capture="environment" disabled></label>
  <p class="hint">Для двух наклеек на одной ёмкости поместите обе в рамку.</p></section>
@@ -92,9 +97,31 @@ export function labelUploadPage(){
  <p id="status" role="status" aria-live="polite">Проверяю доступ…</p><button id="undo" class="secondary" disabled>↩️ Удалить последнее фото</button><button id="close" class="secondary">Вернуться в чат</button><script>
  const app=window.Telegram?.WebApp;app?.ready();app?.expand?.();
  const byId=id=>document.getElementById(id);
- const status=byId("status"),zone=byId("zone"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send");
- let ready=false,count=0,limit=30,stream=null,captured=null,shotUrl=null;
+ const status=byId("status"),zone=byId("zone"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
+ let ready=false,count=0,limit=30,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,latestSeen=0;
  function show(message,error=false){status.textContent=message;status.classList.toggle("error",error);}
+ function markScan(kind,message){guide.classList.remove("ok","bad","review");scanBadge.classList.remove("ok","bad","review");if(kind){guide.classList.add(kind);scanBadge.classList.add(kind);}scanBadge.textContent=message;}
+ function showResult(latest){
+  if(!latest?.result)return false;
+  const result=latest.result,kind=result.status;
+  const label=kind==="ok"?"🟢 Маркировка в норме":kind==="bad"?"🔴 Маркировка не в норме":"🟠 Маркировка под вопросом";
+  const names=(result.items||[]).map(x=>x.name).filter(Boolean).join(", ");
+  markScan(kind,label);show(label+(names?" — "+names:"")+(kind==="ok"?"":". Подробности отправлены в группу."));
+  latestSeen=latest.id;return true;
+ }
+ async function checkResult(){
+  const r=await fetch("/label-upload/status",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData})});
+  const data=await r.json();if(!r.ok||!data.ok)throw Error(data.error||"Проверка недоступна.");
+  count=data.count;allow(!scanBusy);return data.latest;
+ }
+ async function waitResult(){
+  for(let n=0;n<26;n++){
+   const latest=await checkResult();
+   if(latest?.status==="done"&&showResult(latest))return;
+   await new Promise(resolve=>setTimeout(resolve,1800));
+  }
+  markScan("review","🟠 Обработка продолжается");show("Ответ появится в группе, если найдётся нарушение или сомнение.");
+ }
  function allow(enabled){inputs.forEach(input=>input.disabled=!enabled||count>=limit);shutter.disabled=!enabled||!stream||count>=limit;undo.disabled=!enabled||count<1;}
  async function openSession(){
   if(!app?.initData){show("Откройте камеру кнопкой в Telegram.",true);return;}
@@ -102,6 +129,7 @@ export function labelUploadPage(){
    const res=await fetch("/label-upload/status",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData})});
    const data=await res.json();if(!res.ok||!data.ok)throw Error(data.error||"Проверка недоступна.");
    zone.textContent=data.zone;count=data.count;limit=data.limit;ready=true;allow(true);
+   if(data.latest?.status==="done")showResult(data.latest);
    if(data.mode==="camera"){
     byId("cameraPane").hidden=false;
     if(count<limit)await startCamera();
@@ -116,13 +144,14 @@ export function labelUploadPage(){
    if(count>=limit)show("Достигнут лимит "+limit+" фото. Вернитесь в чат.");
   }catch(error){show(String(error.message),true);}
  }
- function stopCamera(){stream?.getTracks().forEach(track=>track.stop());stream=null;preview.srcObject=null;shutter.disabled=true;}
+ function stopCamera(){if(scanTimer)clearInterval(scanTimer);scanTimer=null;stream?.getTracks().forEach(track=>track.stop());stream=null;preview.srcObject=null;shutter.disabled=true;}
  async function startCamera(){
   try{
    if(!navigator.mediaDevices?.getUserMedia)throw Error("Камера недоступна в Telegram на этом телефоне.");
    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:3840},height:{ideal:2160}},audio:false});
    preview.srcObject=stream;await preview.play();shutter.disabled=false;
-   show("Наведите рамку на маркировку. Видны все строки дат — нажмите «Снять».");
+   show("Наведите рамку на маркировку. Камера снимет чёткий кадр автоматически. Кнопка съёмки — запасной вариант.");
+   scanTimer=setInterval(autoScan,1300);
   }catch(error){stopCamera();byId("nativeCamera").hidden=false;show("Не удалось открыть камеру с рамкой. Нажмите «Обычная камера телефона».",true);}
  }
  function resetCapture(){
@@ -130,21 +159,53 @@ export function labelUploadPage(){
   shotUrl=null;captured=null;shot.removeAttribute("src");shot.hidden=true;preview.hidden=false;guide.hidden=false;
   shutter.hidden=false;retry.hidden=true;send.hidden=true;shutter.disabled=!stream||count>=limit;
  }
- async function takePicture(){
-  if(!stream||!preview.videoWidth||!preview.videoHeight)return;
-  try{
+ function frameRect(){
    const view=preview.getBoundingClientRect(),frame=guide.getBoundingClientRect();
    const scale=Math.max(view.width/preview.videoWidth,view.height/preview.videoHeight);
    const offsetX=(preview.videoWidth*scale-view.width)/2,offsetY=(preview.videoHeight*scale-view.height)/2;
    const x=(frame.left-view.left+offsetX)/scale,y=(frame.top-view.top+offsetY)/scale,w=frame.width/scale,h=frame.height/scale;
    const left=Math.max(0,x-w*.08),top=Math.max(0,y-h*.08),right=Math.min(preview.videoWidth,x+w*1.08),bottom=Math.min(preview.videoHeight,y+h*1.08);
+   return {left,top,right,bottom};
+ }
+ async function captureBlob(){
+   if(!stream||!preview.videoWidth||!preview.videoHeight)throw Error("Камера ещё не готова.");
+   const {left,top,right,bottom}=frameRect();
    const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(right-left));canvas.height=Math.max(1,Math.round(bottom-top));
    canvas.getContext("2d").drawImage(preview,left,top,right-left,bottom-top,0,0,canvas.width,canvas.height);
    const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",.92));canvas.width=0;canvas.height=0;
    if(!blob)throw Error("Не удалось снять фото.");
+   return blob;
+ }
+ async function takePicture(){
+  if(!stream||!preview.videoWidth||!preview.videoHeight||scanBusy)return;
+  try{
+   const blob=await captureBlob();
    captured=blob;shotUrl=URL.createObjectURL(blob);shot.src=shotUrl;shot.hidden=false;preview.hidden=true;guide.hidden=true;
    shutter.hidden=true;retry.hidden=false;send.hidden=false;show("Проверьте: название и все даты видны. Отправьте фото или переснимите.");
   }catch(error){show(String(error.message),true);}
+ }
+ function sampleFrame(){
+  if(!preview.videoWidth||!preview.videoHeight)return null;
+  const {left,top,right,bottom}=frameRect(),canvas=document.createElement("canvas");canvas.width=48;canvas.height=32;
+  const context=canvas.getContext("2d",{willReadFrequently:true});context.drawImage(preview,left,top,right-left,bottom-top,0,0,48,32);
+  const raw=context.getImageData(0,0,48,32).data,pixels=new Uint8Array(48*32);
+  let sum=0,edges=0;
+  for(let i=0;i<pixels.length;i++){const j=i*4;pixels[i]=(raw[j]*3+raw[j+1]*6+raw[j+2])/10;sum+=pixels[i];if(i%48)edges+=Math.abs(pixels[i]-pixels[i-1]);}
+  const mean=sum/pixels.length;
+  if(mean<35||mean>245||edges/pixels.length<8)return null;
+  return pixels;
+ }
+ function frameDifference(a,b){if(!a||!b)return Infinity;let delta=0;for(let i=0;i<a.length;i++)delta+=Math.abs(a[i]-b[i]);return delta/a.length;}
+ async function autoScan(){
+  if(!ready||!stream||scanBusy||captured||count>=limit||document.visibilityState==="hidden")return;
+  let current;try{current=sampleFrame();}catch{return;}if(!current){stableFrame=null;return;}
+  if(needNewFrame){if(frameDifference(current,lastFrame)<16)return;needNewFrame=false;stableFrame=null;markScan(null,"Новая маркировка — держите камеру ровно");}
+  if(!stableFrame||frameDifference(current,stableFrame)>7){stableFrame=current;return;}
+  scanBusy=true;lastFrame=current;stableFrame=null;needNewFrame=true;allow(false);
+  try{markScan(null,"Считываю маркировку…");show("Снимок отправлен на проверку. Ожидаю результат…");
+   const blob=await captureBlob();if(await uploadFiles([blob]))await waitResult();
+  }catch(error){markScan("review","🟠 Не удалось проверить");show(String(error.message),true);}
+  finally{scanBusy=false;allow(true);}
  }
  async function prepare(file){
   const maxBytes=8*1024*1024;
@@ -182,12 +243,12 @@ export function labelUploadPage(){
     const r=await fetch("/label-upload",{method:"POST",body:data});const result=await r.json();if(!r.ok||!result.ok)throw Error(result.error||"Ошибка отправки.");
     done++;count=result.count;show("Отправлено фото: "+count+". Можно снять ещё.");
    }
-   show("Готово: "+done+" фото. Результаты придут в эту тему. Можно снять ещё или вернуться в чат.");
+   show("Отправлено: "+done+" фото. Проверяю маркировку…");
   }catch(error){show("Отправлено: "+done+" из "+list.length+". "+String(error.message),true);}
-  finally{inputs.forEach(input=>input.value="");allow(ready);send.disabled=false;close.disabled=false;}
+  finally{inputs.forEach(input=>input.value="");allow(ready&&!scanBusy);send.disabled=false;close.disabled=false;}
   return done===list.length;
  }
- inputs.forEach(input=>input.addEventListener("change",event=>uploadFiles(Array.from(event.target.files||[]))));
+ inputs.forEach(input=>input.addEventListener("change",async event=>{try{if(await uploadFiles(Array.from(event.target.files||[])))await waitResult();}catch(error){show(String(error.message),true);}}));
  undo.onclick=async()=>{
   if(!ready||count<1)return;
   allow(false);close.disabled=true;
@@ -199,7 +260,7 @@ export function labelUploadPage(){
   finally{allow(ready);close.disabled=false;}
  };
  shutter.onclick=takePicture;retry.onclick=()=>{resetCapture();show("Наведите рамку на маркировку и снимите ещё раз.");};
- send.onclick=async()=>{if(captured&&await uploadFiles([captured])){resetCapture();show("Фото отправлено. Можно снять следующую этикетку или вернуться в чат.");}};
+ send.onclick=async()=>{if(!captured||scanBusy)return;scanBusy=true;try{if(await uploadFiles([captured])){resetCapture();await waitResult();}}catch(error){show(String(error.message),true);}finally{scanBusy=false;allow(true);}};
  close.onclick=()=>{stopCamera();app?.close();};window.addEventListener("pagehide",stopCamera);openSession();
  </script></body></html>`;
  return new Response(html,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","referrer-policy":"no-referrer","x-content-type-options":"nosniff"}});

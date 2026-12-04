@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {handleLabelPhoto, retakeLabelSession} from "../src/labels.js";
+import {handleLabelPhoto, retakeLabelSession, duplicateLabelStarts} from "../src/labels.js";
 import {handleLabelUpload, handleLabelUploadStatus, handleLabelUploadUndo, labelUploadPage} from "../src/label-upload.js";
 
 const session={id:7,user_id:12,chat_id:-100,thread_id:88,status:"active",prompt_id:201};
@@ -66,14 +66,14 @@ test("мини-приложение показывает зону и число 
  const initData=new URLSearchParams({...fields,hash}).toString();
  let sentDocument;
  const ctx={cfg:{labelMiniApp:true,groupId:-100},db:{
-  one:async sql=>sql.includes("COUNT(*)")?{n:2}:{...session,
+  one:async sql=>sql.includes("COUNT(*)")?{n:2}:sql.includes("SELECT id,status,result_summary")?{id:4,status:"done",result_summary:JSON.stringify({status:"ok",items:[{name:"Маффин",verdict:"ПРОХОДИТ"}]})}:{...session,
    created_at:new Date().toISOString(),items:JSON.stringify([{text:"Маркировка на линии начинения"}]),item_index:0},
   run:async()=>({changes:1}),
  },tg:{safe:async(method,form)=>{assert.equal(method,"sendDocument");sentDocument=form.get("document");return {message_id:501,date:0,document:{file_id:"uploaded"}};}}};
  const response=await handleLabelUploadStatus(ctx,new Request("https://bot.example/label-upload/status",{
   method:"POST",body:JSON.stringify({initData})}),token);
  assert.equal(response.status,200);
- assert.deepEqual(await response.json(),{ok:true,zone:"Линия начинения",count:2,limit:30,mode:"camera"});
+ assert.deepEqual(await response.json(),{ok:true,zone:"Линия начинения",count:2,limit:30,mode:"camera",latest:{id:4,status:"done",result:{status:"ok",items:[{name:"Маффин",verdict:"ПРОХОДИТ"}]}}});
  const galleryFields={...fields,start_param:"label_7_gallery"};
  const galleryCheck=Object.entries(galleryFields).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>key+"="+value).join("\n");
  const galleryHash=[...await sign(secret,galleryCheck)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
@@ -93,7 +93,16 @@ test("мини-приложение показывает зону и число 
  assert.match(html,/Наклейка целиком внутри рамки/);
  assert.match(html,/getUserMedia/);assert.match(html,/gallery\.showPicker/);
  assert.match(html,/Отправляю фото/);
+ assert.match(html,/autoScan/);assert.match(html,/Маркировка в норме/);
  new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
+});
+
+test("совпадение начальной даты у того же продукта даёт подозрение",()=>{
+ const row={name:"Маффин шоколадный",state:"ok",dateRowsAgreed:true,dateRows:["03.12.26, 12:45","05.12.26, 12:45"]};
+ assert.deepEqual(duplicateLabelStarts([row],[ [ {...row,name:"МАФФИН  ШОКОЛАДНЫЙ"} ] ]),[true]);
+ assert.deepEqual(duplicateLabelStarts([row,{...row}]),[false,true]);
+ assert.deepEqual(duplicateLabelStarts([row],[ [ {...row,name:"Другой продукт"} ] ]),[false]);
+ assert.deepEqual(duplicateLabelStarts([{...row,dateRowsAgreed:false}],[[row]]),[false]);
 });
 
 test("удаление последнего фото исключает его из проверки и удаляет ответ",async()=>{

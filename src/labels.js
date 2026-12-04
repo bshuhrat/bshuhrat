@@ -360,10 +360,10 @@ export async function handleLabelPhoto(ctx,msg) {
   if(!(await enqueueLabelPhoto(ctx,session,msg))) await ctx.tg.reply(msg,"Фото не принято: проверка закрыта или лимит 30 фото.");
   return true;
 }
-export async function enqueueLabelPhoto(ctx,session,msg,fileId=null) {
+export async function enqueueLabelPhoto(ctx,session,msg,fileId=null,source="telegram") {
   const imageFileId=fileId||msg.photo?.at(-1)?.file_id||msg.document?.file_id;
   if(!imageFileId)return false;
-  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at) SELECT id,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=? AND status!='discarded')<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),session.id,session.id);
+  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at,source) SELECT id,?,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=? AND status!='discarded')<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),source,session.id,session.id);
   if(inserted.changes) {
     if(ctx.deferLabelJob) ctx.deferLabelJob(processLabelJobs(ctx,inserted.lastId));
     return true;
@@ -379,7 +379,8 @@ export async function undoLastLabelPhoto(ctx,session) {
   let replyIds=[];
   try{replyIds=JSON.parse(photo.result_message_ids||"[]");}catch{}
   let removed=true;
-  for(const id of [photo.message_id,...replyIds]) if(Number.isSafeInteger(id) && !(await ctx.tg.del(session.chat_id,id))) removed=false;
+  let wasGreen=false;try{wasGreen=photo.source==="mini_app"&&JSON.parse(photo.result_summary||"null")?.status==="ok";}catch{}
+  for(const id of [...(wasGreen?[]:[photo.message_id]),...replyIds]) if(Number.isSafeInteger(id) && !(await ctx.tg.del(session.chat_id,id))) removed=false;
   const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",session.id);
   return {ok:true,count:count.n,removed};
 }
@@ -511,6 +512,29 @@ export function displayLabel(r,tz,now=Date.now()) {
   return lines.join("\n");
 }
 
+const labelNameKey=name=>String(name||"").normalize("NFKC").toLocaleLowerCase("ru").replace(/[«»"'.,]/g," ").replace(/\s+/g," ").trim();
+const labelStartKey=item=>{
+  if(item?.state!=="ok"||item.dateRowsAgreed!==true)return "";
+  const row=String(item.dateRows?.[0]||"").trim();
+  return /^\d{2}\.\d{2}\.\d{2,4},?\s+\d{2}:\d{2}$/.test(row)?row.replace(/,\s*/," ").replace(/\s+/g," "):"";
+};
+export function duplicateLabelStarts(items,previous=[]){
+  const seen=new Set(previous.flatMap(p=>p.map(i=>{
+    const name=labelNameKey(i.name),start=labelStartKey(i);
+    return name&&start?name+"|"+start:[];
+  })));
+  return items.map(item=>{
+    const name=labelNameKey(item.name),start=labelStartKey(item);
+    const key=name&&start?name+"|"+start:"";
+    const repeated=!!key&&seen.has(key);
+    if(key)seen.add(key);
+    return repeated;
+  });
+}
+function withDuplicateConcern(result,repeated){
+  return repeated&&result.status!=="critical"?{...result,status:"review",alarm:null,issue:[result.issue,"Совпадает начальная дата и время у того же продукта — проверьте повторную маркировку"].filter(Boolean).join("; ")}:result;
+}
+
 // Список приоритетов FEFO, не доказательство фактического порядка использования.
 export function doughFefoPriority(results,tz,now=Date.now(),zoneKey="dough") {
   const groups=new Map();
@@ -548,11 +572,23 @@ export async function processLabelJobs(ctx,photoId=null) {
       items=[{name:"Фото",state:"unclear",expires:"",issue:"ИИ недоступен или не распознал маркировку. Переснимите или проверьте вручную."}];
     }
     const normalized=items.map(i=>({name:short(i.name),expires:short(i.expires,32),thawStart:short(i.thawStart,32),thawReady:short(i.thawReady,32),labelType:i.labelType||"unknown",dateRows:Array.isArray(i.dateRows)?i.dateRows.slice(0,6).map(d=>short(d,32)):[],dateRowsAgreed:i.dateRowsAgreed===true,expiryRowAgreed:i.expiryRowAgreed===true,temperatureAgreed:i.temperatureAgreed===true,temperatureCandidates:Array.isArray(i.temperatureCandidates)?i.temperatureCandidates.slice(0,3).map(t=>short(t,40)):[],unlabeledDates:i.unlabeledDates===true,sauceLabels:Array.isArray(i.sauceLabels)?i.sauceLabels.slice(0,3).map(l=>({role:l.role,dateRows:l.dateRows.slice(0,6).map(d=>short(d,32)),temperature:short(l.temperature,40)})):[],temperature:short(i.temperature,40),visibleProduct:short(i.visibleProduct,100),productMatch:i.productMatch||"unknown",observedZone:i.observedZone||"unknown",measuredTemp:i.measuredTemp??null,temperatureSource:i.temperatureSource||"unknown",state:i.state,issue:short(i.issue,160)}));
-    const saved=await ctx.db.run("UPDATE label_photos SET status='done',result=?,lease_until=NULL WHERE id=? AND status='processing' AND lease_until=?",JSON.stringify(normalized),job.id,lease);
+    const earlier=await ctx.db.all("SELECT p.result FROM label_photos p JOIN label_sessions s ON s.id=p.session_id WHERE s.chat_id=? AND p.id<>? AND p.status='done' AND p.result IS NOT NULL AND p.submitted_at>=? AND s.status IN ('active','finalizing','done') ORDER BY p.id DESC LIMIT 200",job.chat_id,job.id,iso(Date.now()-48*3600000));
+    const previous=earlier.map(p=>{try{return JSON.parse(p.result);}catch{return [];}}).filter(Array.isArray);
+    const repeated=duplicateLabelStarts(normalized,previous);
+    normalized.forEach((item,i)=>{item.duplicateStart=repeated[i];});
+    const checkedAt=Date.now(),tz=labelTimezone(ctx);
+    const classified=normalized.map((item,i)=>{
+      const result=evaluateLabel(item,tz,checkedAt,zone,observed,hours,ctx.cfg.labelRemindMinutes);
+      return withDuplicateConcern(result,repeated[i]);
+    });
+    const summary={status:classified.some(r=>r.status==="critical")?"bad":classified.some(r=>r.status==="review")?"review":"ok",items:classified.map(r=>({name:r.name,expires:r.expires,issue:r.issue||"",verdict:labelDisplayLines(r,tz,checkedAt)[0]}))};
+    const saved=await ctx.db.run("UPDATE label_photos SET status='done',result=?,result_summary=?,lease_until=NULL WHERE id=? AND status='processing' AND lease_until=?",JSON.stringify(normalized),JSON.stringify(summary),job.id,lease);
     const session=await ctx.db.one("SELECT status FROM label_sessions WHERE id=?",job.session_id);
     if(!saved.changes || session?.status!=="active") return;
-    const checkedAt=Date.now();
-    const classified=normalized.map(i=>evaluateLabel(i,labelTimezone(ctx),checkedAt,zone,observed,hours,ctx.cfg.labelRemindMinutes));
+    if(job.source==="mini_app"&&summary.status==="ok"){
+      await ctx.tg.del(job.chat_id,job.message_id);
+      return;
+    }
     for(let i=0;i<classified.length;i+=6) {
       const sent=await ctx.tg.send(job.chat_id,classified.slice(i,i+6).map(r=>displayLabel(r,labelTimezone(ctx),checkedAt)).join("\n\n"),{thread:job.thread_id,replyTo:job.message_id,silent:true});
       if(sent?.message_id){
@@ -582,7 +618,7 @@ export async function finishLabelSession(ctx,run,index,item,call) {
     const now=Date.now(), tz=labelTimezone(ctx);
     const zoneInfo=labelZone(item);
     const hours=await labelHours(ctx,run.chat_id);
-    const results=photos.flatMap(p=>JSON.parse(p.result).map(i=>evaluateLabel(i,tz,now,zoneInfo,Date.parse(p.submitted_at)||now,hours,ctx.cfg.labelRemindMinutes)));
+    const results=photos.flatMap(p=>JSON.parse(p.result).map(i=>withDuplicateConcern(evaluateLabel(i,tz,now,zoneInfo,Date.parse(p.submitted_at)||now,hours,ctx.cfg.labelRemindMinutes),i.duplicateStart===true)));
     const decisions=results.map(r=>({result:r,verdict:labelDisplayLines(r,tz,now)[0]}));
     const passed=decisions.filter(x=>x.verdict==="ПРОХОДИТ").map(x=>x.result);
     const critical=decisions.filter(x=>x.verdict==="НЕ ПРОХОДИТ").map(x=>x.result);
