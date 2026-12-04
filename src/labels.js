@@ -371,9 +371,10 @@ export async function enqueueLabelPhoto(ctx,session,msg,fileId=null,source="tele
   return !!(await ctx.db.one("SELECT id FROM label_photos WHERE session_id=? AND message_id=?",session.id,msg.message_id));
 }
 
-export async function undoLastLabelPhoto(ctx,session) {
+export async function undoLastLabelPhoto(ctx,session,expectedPhotoId=null) {
   const photo=await ctx.db.one("SELECT * FROM label_photos WHERE session_id=? AND status!='discarded' ORDER BY id DESC LIMIT 1",session.id);
   if(!photo)return {ok:false,error:"Пока нет фото для удаления."};
+  if(expectedPhotoId!==null&&photo.id!==expectedPhotoId)return {ok:false,error:"Уже отправлено другое фото. Обновите проверку перед пересъёмкой."};
   const changed=await ctx.db.run("UPDATE label_photos SET status='discarded',lease_until=NULL WHERE id=? AND session_id=? AND status!='discarded' AND EXISTS (SELECT 1 FROM label_sessions WHERE id=? AND status='active')",photo.id,session.id,session.id);
   if(!changed.changes)return {ok:false,error:"Проверка уже закрыта. Откройте новую."};
   let replyIds=[];

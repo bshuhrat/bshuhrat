@@ -74,7 +74,8 @@ export async function handleLabelUploadUndo(ctx,req,token){
  let body;try{body=await req.json();}catch{return json({error:"Откройте проверку через Telegram."},400);}
  const s=await activeUploadSession(ctx,String(body?.initData||""),token);
  if(!s)return json({error:"Проверка закрыта. Откройте новую кнопку в Telegram."},403);
- const result=await undoLastLabelPhoto(ctx,s);
+ const expectedPhotoId=Number.isSafeInteger(body?.expectedPhotoId)&&body.expectedPhotoId>0?body.expectedPhotoId:null;
+ const result=await undoLastLabelPhoto(ctx,s,expectedPhotoId);
  return json(result,result.ok?200:409);
 }
 export function labelUploadPage(){
@@ -93,15 +94,15 @@ export function labelUploadPage(){
  .row{display:flex;gap:10px}.row button{flex:1}.hint{font-size:14px;opacity:.8}
  </style></head><body><h1>Фото маркировки</h1><p id="zone">Открываю проверку…</p>
  <section id="cameraPane" hidden><div id="cameraView"><video id="preview" autoplay playsinline muted></video><img id="shot" alt="Снятая маркировка" hidden><div id="guide"><span>Наклейка целиком внутри рамки</span></div><div id="scanBadge">Наведите камеру на маркировку</div></div>
- <button id="shutter" disabled>📷 Снять маркировку</button><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div>
+ <button id="shutter" disabled>📷 Снять маркировку</button><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div><button id="rescan" class="secondary" hidden>↩️ Переснять маркировку</button>
  <label id="nativeCamera" class="action secondary" hidden>Обычная камера телефона<input id="camera" type="file" accept="image/*" capture="environment" disabled></label>
  <p class="hint">Для двух наклеек на одной ёмкости поместите обе в рамку.</p></section>
  <section id="galleryPane" hidden><p>Выберите фото этикетки. Можно выбрать несколько снимков сразу.</p><label class="action">🖼 Выбрать фото из альбома<input id="gallery" type="file" accept="image/*" multiple disabled></label></section>
  <p id="status" role="status" aria-live="polite">Проверяю доступ…</p><button id="undo" class="secondary" disabled>↩️ Удалить последнее фото</button><button id="close" class="secondary">Вернуться в чат</button><script>
  const app=window.Telegram?.WebApp;app?.ready();app?.expand?.();
  const byId=id=>document.getElementById(id);
- const status=byId("status"),zone=byId("zone"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
- let ready=false,count=0,limit=30,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,latestSeen=0;
+ const status=byId("status"),zone=byId("zone"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),rescan=byId("rescan"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
+ let ready=false,cameraMode=false,count=0,limit=30,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,latestSeen=0;
  function show(message,error=false){status.textContent=message;status.classList.toggle("error",error);}
  function markScan(kind,message){guide.classList.remove("ok","bad","review");scanBadge.classList.remove("ok","bad","review");if(kind){guide.classList.add(kind);scanBadge.classList.add(kind);}scanBadge.textContent=message;}
  function showResult(latest){
@@ -109,7 +110,8 @@ export function labelUploadPage(){
   const result=latest.result,kind=result.status;
   const label=kind==="ok"?"🟢 Маркировка в норме":kind==="bad"?"🔴 Маркировка не в норме":"🟠 Маркировка под вопросом";
   const names=(result.items||[]).map(x=>x.name).filter(Boolean).join(", ");
-  markScan(kind,label);show(label+(names?" — "+names:"")+(kind==="ok"?"":". Подробности отправлены в группу."));
+  markScan(kind,label);show(label+(names?" — "+names:"")+(kind==="review"?". Переснимите маркировку крупнее.":kind==="bad"?". Подробности отправлены в группу.":""));
+  rescan.hidden=!cameraMode||kind!=="review";
   latestSeen=latest.id;return true;
  }
  async function checkResult(){
@@ -118,12 +120,14 @@ export function labelUploadPage(){
   count=data.count;allow(!scanBusy);return data.latest;
  }
  async function waitResult(){
+  let latest=null;
   for(let n=0;n<26;n++){
-   const latest=await checkResult();
+   latest=await checkResult();
    if(latest?.status==="done"&&showResult(latest))return;
    await new Promise(resolve=>setTimeout(resolve,1800));
   }
-  markScan("review","🟠 Обработка продолжается");show("Ответ появится в группе, если найдётся нарушение или сомнение.");
+  latestSeen=latest?.id||0;rescan.hidden=!cameraMode||!latestSeen;
+  markScan("review","🟠 Обработка продолжается");show("Ответ задержался. Можно переснять маркировку крупнее.");
  }
  function allow(enabled){inputs.forEach(input=>input.disabled=!enabled||count>=limit);shutter.disabled=!enabled||!stream||count>=limit;undo.disabled=!enabled||count<1;}
  async function openSession(){
@@ -131,8 +135,7 @@ export function labelUploadPage(){
   try{
    const res=await fetch("/label-upload/status",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData})});
    const data=await res.json();if(!res.ok||!data.ok)throw Error(data.error||"Проверка недоступна.");
-   zone.textContent=data.zone;count=data.count;limit=data.limit;ready=true;allow(true);
-   if(data.latest?.status==="done")showResult(data.latest);
+   zone.textContent=data.zone;count=data.count;limit=data.limit;cameraMode=data.mode==="camera";ready=true;allow(true);
    if(data.mode==="camera"){
     byId("cameraPane").hidden=false;
     if(count<limit)await startCamera();
@@ -144,6 +147,7 @@ export function labelUploadPage(){
      catch{try{gallery.click();}catch{}}
     }
    }
+   if(data.latest?.status==="done")showResult(data.latest);
    if(count>=limit)show("Достигнут лимит "+limit+" фото. Вернитесь в чат.");
   }catch(error){show(String(error.message),true);}
  }
@@ -154,7 +158,7 @@ export function labelUploadPage(){
    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:3840},height:{ideal:2160}},audio:false});
    preview.srcObject=stream;await preview.play();shutter.disabled=false;
    show("Наведите рамку на маркировку. Камера снимет чёткий кадр автоматически. Кнопка съёмки — запасной вариант.");
-   scanTimer=setInterval(autoScan,1300);
+   scanTimer=setInterval(autoScan,450);
   }catch(error){stopCamera();byId("nativeCamera").hidden=false;show("Не удалось открыть камеру с рамкой. Нажмите «Обычная камера телефона».",true);}
  }
  function resetCapture(){
@@ -202,7 +206,7 @@ export function labelUploadPage(){
  async function autoScan(){
   if(!ready||!stream||scanBusy||captured||count>=limit||document.visibilityState==="hidden")return;
   let current;try{current=sampleFrame();}catch{return;}if(!current){stableFrame=null;return;}
-  if(needNewFrame){if(frameDifference(current,lastFrame)<16)return;needNewFrame=false;stableFrame=null;markScan(null,"Новая маркировка — держите камеру ровно");}
+  if(needNewFrame){if(frameDifference(current,lastFrame)<16)return;needNewFrame=false;stableFrame=null;rescan.hidden=true;markScan(null,"Новая маркировка — держите камеру ровно");}
   if(!stableFrame||frameDifference(current,stableFrame)>7){stableFrame=current;return;}
   scanBusy=true;lastFrame=current;stableFrame=null;needNewFrame=true;allow(false);
   try{markScan(null,"Считываю маркировку…");show("Снимок отправлен на проверку. Ожидаю результат…");
@@ -258,9 +262,22 @@ export function labelUploadPage(){
   try{
    const r=await fetch("/label-upload/undo",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData})});
    const data=await r.json();if(!r.ok||!data.ok)throw Error(data.error||"Не удалось удалить фото.");
-   count=data.count;show(data.removed?"Последнее фото и его ответ удалены. Осталось: "+count+".":"Фото исключено из проверки, но Telegram не удалил сообщение. Удалите его вручную.",!data.removed);
+   count=data.count;latestSeen=0;rescan.hidden=true;needNewFrame=false;lastFrame=null;stableFrame=null;
+   show(data.removed?"Последнее фото и его ответ удалены. Осталось: "+count+".":"Фото исключено из проверки, но Telegram не удалил сообщение. Удалите его вручную.",!data.removed);
   }catch(error){show(String(error.message),true);}
   finally{allow(ready);close.disabled=false;}
+ };
+ rescan.onclick=async()=>{
+  if(!ready||!cameraMode||!latestSeen||scanBusy)return;
+  scanBusy=true;rescan.disabled=true;allow(false);close.disabled=true;
+  try{
+   const r=await fetch("/label-upload/undo",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData,expectedPhotoId:latestSeen})});
+   const data=await r.json();if(!r.ok||!data.ok)throw Error(data.error||"Не удалось удалить предыдущий снимок.");
+   count=data.count;latestSeen=0;rescan.hidden=true;needNewFrame=false;lastFrame=null;stableFrame=null;
+   markScan(null,"Наведите камеру на маркировку");
+   show(data.removed?"Предыдущий снимок удалён. Наведите рамку на маркировку — камера проверит её автоматически.":"Снимок исключён из проверки, но Telegram не удалил сообщение. Удалите его вручную и наведите камеру.",!data.removed);
+  }catch(error){show(String(error.message),true);}
+  finally{scanBusy=false;rescan.disabled=false;allow(true);close.disabled=false;}
  };
  shutter.onclick=takePicture;retry.onclick=()=>{resetCapture();show("Наведите рамку на маркировку и снимите ещё раз.");};
  send.onclick=async()=>{if(!captured||scanBusy)return;scanBusy=true;try{if(await uploadFiles([captured])){resetCapture();await waitResult();}}catch(error){show(String(error.message),true);}finally{scanBusy=false;allow(true);}};

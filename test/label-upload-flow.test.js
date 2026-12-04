@@ -118,6 +118,10 @@ test("удаление последнего фото исключает его �
   one:async sql=>sql.includes("COUNT(*)")?{n:1}:sql.includes("FROM label_photos")?{id:5,message_id:601,result_message_ids:"[602]"}:{...session,created_at:new Date().toISOString(),items:JSON.stringify([{text:"Маркировка на линии начинения"}]),item_index:0},
   run:async(sql)=>{queries.push(sql);return {changes:1};},
  },tg:{del:async(_,id)=>{deleted.push(id);return true;}}};
+ const stale=await handleLabelUploadUndo(ctx,new Request("https://bot.example/label-upload/undo",{method:"POST",body:JSON.stringify({initData,expectedPhotoId:4})}),token);
+ assert.equal(stale.status,409);
+ assert.deepEqual(deleted,[]);
+ assert.deepEqual(queries,[]);
  const response=await handleLabelUploadUndo(ctx,new Request("https://bot.example/label-upload/undo",{method:"POST",body:JSON.stringify({initData})}),token);
  assert.deepEqual(await response.json(),{ok:true,count:1,removed:true});
  assert.deepEqual(deleted,[601,602]);
