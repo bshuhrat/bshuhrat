@@ -63,7 +63,7 @@ export async function handleLabelUpload(ctx,req,token){
  form.append("disable_notification","true");
  const msg=await ctx.tg.safe("sendDocument",form);
  if(!msg?.document?.file_id)return json({error:"Не удалось отправить фото."},502);
- if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id,"mini_app")))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
+ if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id,s.uploadMode==="camera"?"mini_camera":"mini_gallery")))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
  return json({ok:true,count:n.n+1});
 }
 export async function handleLabelUploadUndo(ctx,req,token){

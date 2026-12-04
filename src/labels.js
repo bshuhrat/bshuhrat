@@ -379,7 +379,7 @@ export async function undoLastLabelPhoto(ctx,session) {
   let replyIds=[];
   try{replyIds=JSON.parse(photo.result_message_ids||"[]");}catch{}
   let removed=true;
-  let wasGreen=false;try{wasGreen=photo.source==="mini_app"&&JSON.parse(photo.result_summary||"null")?.status==="ok";}catch{}
+  let wasGreen=false;try{wasGreen=String(photo.source||"").startsWith("mini_")&&JSON.parse(photo.result_summary||"null")?.status==="ok";}catch{}
   for(const id of [...(wasGreen?[]:[photo.message_id]),...replyIds]) if(Number.isSafeInteger(id) && !(await ctx.tg.del(session.chat_id,id))) removed=false;
   const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",session.id);
   return {ok:true,count:count.n,removed};
@@ -567,7 +567,7 @@ export async function processLabelJobs(ctx,photoId=null) {
     const hours=await labelHours(ctx,job.chat_id);
     const observed=Date.parse(job.submitted_at)||Date.now();
     try {
-      items=await readLabelImage(ctx,job.file_id,SYSTEM,`Зона чек-листа: ${zone.name}. Прочитай каждую видимую маркировку отдельно. Общий вид без читаемой этикетки не подтверждает срок. Не переносить дату готовности в поле срока годности. ${labelZonePrompt(zone)}`,{zoneKey:zone.key});
+      items=await readLabelImage(ctx,job.file_id,SYSTEM,`Зона чек-листа: ${zone.name}. Прочитай каждую видимую маркировку отдельно. Общий вид без читаемой этикетки не подтверждает срок. Не переносить дату готовности в поле срока годности. ${labelZonePrompt(zone)}`,{zoneKey:zone.key,fast:job.source==="mini_camera"});
       if(!items.length) items=[{name:"Фото",state:"unclear",expires:"",issue:"Продукты или маркировки не распознаны"}];
     } catch {
       items=[{name:"Фото",state:"unclear",expires:"",issue:"ИИ недоступен или не распознал маркировку. Переснимите или проверьте вручную."}];
@@ -587,7 +587,7 @@ export async function processLabelJobs(ctx,photoId=null) {
     const saved=await ctx.db.run("UPDATE label_photos SET status='done',result=?,result_summary=?,lease_until=NULL WHERE id=? AND status='processing' AND lease_until=?",JSON.stringify(normalized),JSON.stringify(summary),job.id,lease);
     const session=await ctx.db.one("SELECT status FROM label_sessions WHERE id=?",job.session_id);
     if(!saved.changes || session?.status!=="active") return;
-    if(job.source==="mini_app"&&summary.status==="ok"){
+    if(String(job.source||"").startsWith("mini_")&&summary.status==="ok"){
       await ctx.tg.del(job.chat_id,job.message_id);
       return;
     }

@@ -191,6 +191,14 @@ test("один доступный провайдер перепроверяет 
  assert.equal(read.temperatureAgreed,true);
  assert.match(displayLabel(result,"Europe/Moscow",at),/🟢.*ПРОХОДИТ/);
 });
+test("камера завершает ожидание зависших моделей в пределах десяти секунд",async()=>{
+ const ctx={cfg:{aiModels:["first","second"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async()=>new Promise(()=>{})}};
+ const began=Date.now();
+ const [read]=await readLabelImage(ctx,"photo","","",{zoneKey:"topping",fast:true});
+ assert.ok(Date.now()-began<10000);
+ assert.equal(read.state,"unclear");
+ assert.equal(read.dateRowsAgreed,false);
+});
 test("ошибка первого провайдера не мешает перепроверить ответ доступного",async()=>{
  const calls=[];
  const ctx={cfg:{aiModels:["broken","available"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async model=>{
