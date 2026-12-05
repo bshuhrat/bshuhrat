@@ -361,8 +361,8 @@ export async function handleLabelPhoto(ctx,msg) {
   return true;
 }
 export async function enqueueLabelPhoto(ctx,session,msg,fileId=null,source="telegram",imageBytes=null,preRead=null) {
-  const imageFileId=fileId||msg.photo?.at(-1)?.file_id||msg.document?.file_id;
-  if(!imageFileId)return false;
+  const imageFileId=fileId??msg.photo?.at(-1)?.file_id??msg.document?.file_id;
+  if(!imageFileId&&!(String(source).startsWith("mini_")&&msg.message_id<0&&imageBytes))return false;
   const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at,source) SELECT id,?,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=? AND status!='discarded')<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),source,session.id,session.id);
   if(inserted.changes) {
     if(ctx.deferLabelJob) ctx.deferLabelJob(processLabelJobs(ctx,inserted.lastId,imageBytes,preRead));
@@ -381,7 +381,7 @@ export async function undoLastLabelPhoto(ctx,session,expectedPhotoId=null) {
   try{replyIds=JSON.parse(photo.result_message_ids||"[]");}catch{}
   let removed=true;
   let wasGreen=false;try{wasGreen=String(photo.source||"").startsWith("mini_")&&JSON.parse(photo.result_summary||"null")?.status==="ok";}catch{}
-  for(const id of [...(wasGreen?[]:[photo.message_id]),...replyIds]) if(Number.isSafeInteger(id) && !(await ctx.tg.del(session.chat_id,id))) removed=false;
+  for(const id of [...(wasGreen?[]:[photo.message_id]),...replyIds]) if(Number.isSafeInteger(id)&&id>0&&!(await ctx.tg.del(session.chat_id,id))) removed=false;
   const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",session.id);
   return {ok:true,count:count.n,removed};
 }
@@ -390,7 +390,7 @@ async function discardSessionPhotos(ctx,session){
   for(const photo of photos){
     await ctx.db.run("UPDATE label_photos SET status='discarded',lease_until=NULL WHERE id=?",photo.id);
     let replies=[];try{replies=JSON.parse(photo.result_message_ids||"[]");}catch{}
-    for(const id of [photo.message_id,...replies]) if(Number.isSafeInteger(id)) await ctx.tg.del(session.chat_id,id);
+    for(const id of [photo.message_id,...replies]) if(Number.isSafeInteger(id)&&id>0) await ctx.tg.del(session.chat_id,id);
   }
 }
 
@@ -555,8 +555,8 @@ export function doughFefoPriority(results,tz,now=Date.now(),zoneKey="dough") {
 function labelReadPrompt(zone) {
   return `Зона чек-листа: ${zone.name}. Прочитай каждую видимую маркировку отдельно. Общий вид без читаемой этикетки не подтверждает срок. Не переносить дату готовности в поле срока годности. ${labelZonePrompt(zone)}`;
 }
-export function readUploadedLabelImage(ctx,zone,imageBytes) {
-  return readLabelImage(ctx,null,SYSTEM,labelReadPrompt(zone),{zoneKey:zone.key,fast:true,imageBytes});
+export function readUploadedLabelImage(ctx,zone,imageBytes,fast=true) {
+  return readLabelImage(ctx,null,SYSTEM,labelReadPrompt(zone),{zoneKey:zone.key,fast,imageBytes});
 }
 export async function processLabelJobs(ctx,photoId=null,imageBytes=null,preRead=null) {
   const now=nowIso();
@@ -593,11 +593,29 @@ export async function processLabelJobs(ctx,photoId=null,imageBytes=null,preRead=
     const summaryItems=classified.map(r=>({name:r.name,expires:r.expires,issue:r.issue||"",verdict:labelDisplayLines(r,tz,checkedAt)[0]}));
     const summary={status:summaryItems.some(r=>r.verdict==="НЕ ПРОХОДИТ")?"bad":summaryItems.some(r=>r.verdict==="ПРОВЕРИТЬ")?"review":"ok",items:summaryItems};
     const saved=await ctx.db.run("UPDATE label_photos SET status='done',result=?,result_summary=?,lease_until=NULL WHERE id=? AND status='processing' AND lease_until=?",JSON.stringify(normalized),JSON.stringify(summary),job.id,lease);
-    const session=await ctx.db.one("SELECT status FROM label_sessions WHERE id=?",job.session_id);
+    const session=await ctx.db.one("SELECT status,prompt_id FROM label_sessions WHERE id=?",job.session_id);
     if(!saved.changes || session?.status!=="active") return;
     if(String(job.source||"").startsWith("mini_")&&summary.status==="ok"){
-      await ctx.tg.del(job.chat_id,job.message_id);
+      // Older Mini App uploads were sent to Telegram before OCR. New scans
+      // have a local negative message id and never leave the camera.
+      if(job.message_id>0)await ctx.tg.del(job.chat_id,job.message_id);
       return;
+    }
+    if(String(job.source||"").startsWith("mini_")&&job.message_id<0){
+      if(!imageBytes){console.error("Маркировка: исходный кадр недоступен для отправки в Telegram",job.id);return;}
+      const png=imageBytes[0]===0x89,form=new FormData();
+      form.append("chat_id",String(job.chat_id));
+      if(job.thread_id)form.append("message_thread_id",String(job.thread_id));
+      if(session.prompt_id)form.append("reply_parameters",JSON.stringify({message_id:session.prompt_id,allow_sending_without_reply:true}));
+      form.append("document",new Blob([imageBytes],{type:png?"image/png":"image/jpeg"}),png?"label.png":"label.jpg");
+      form.append("disable_notification","true");
+      const photo=await ctx.tg.safe("sendDocument",form);
+      if(!photo?.document?.file_id){console.error("Маркировка: не удалось отправить сомнительное фото",job.id);return;}
+      let updated;
+      try{updated=await ctx.db.run("UPDATE label_photos SET message_id=?,file_id=? WHERE id=? AND status='done' AND message_id=?",photo.message_id,photo.document.file_id,job.id,job.message_id);}
+      catch(error){console.error("Маркировка: не удалось сохранить Telegram-фото",String(error));}
+      if(!updated?.changes){await ctx.tg.del(job.chat_id,photo.message_id);return;}
+      job.message_id=photo.message_id;
     }
     for(let i=0;i<classified.length;i+=6) {
       const sent=await ctx.tg.send(job.chat_id,classified.slice(i,i+6).map(r=>displayLabel(r,labelTimezone(ctx),checkedAt)).join("\n\n"),{thread:job.thread_id,replyTo:job.message_id,silent:true});
@@ -643,7 +661,7 @@ export async function finishLabelSession(ctx,run,index,item,call) {
     const stmts=[d1.prepare(`INSERT INTO checklist_checks(run_id,item_index,user_id,user_name,checked_at,result,note,photo_file_id)
        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(run_id,item_index) DO UPDATE SET user_id=excluded.user_id,
        user_name=excluded.user_name,checked_at=excluded.checked_at,result=excluded.result,note=excluded.note,photo_file_id=excluded.photo_file_id`)
-      .bind(run.id,index,call.from.id,fullName(call.from),nowIso(),status,note,photos[0].file_id)];
+      .bind(run.id,index,call.from.id,fullName(call.from),nowIso(),status,note,photos.find(photo=>photo.file_id)?.file_id||null)];
     if(soon.length) {
       const alarms=soon.map(r=>({product:r.name,expires:r.expires,remind:r.alarm.remind,night:r.alarm.night?1:0,reopen:r.alarm.reopen,close:r.alarm.close}));
       stmts.push(d1.prepare(`INSERT OR IGNORE INTO label_alarms(run_id,item_index,chat_id,thread_id,product,zone,expires_at,remind_at,night_risk,reopen_at,close_at)

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {handleLabelPhoto, retakeLabelSession, duplicateLabelStarts} from "../src/labels.js";
+import {handleLabelPhoto, retakeLabelSession, duplicateLabelStarts, processLabelJobs} from "../src/labels.js";
 import {handleLabelUpload, handleLabelUploadStatus, handleLabelUploadUndo, labelUploadPage} from "../src/label-upload.js";
 
 const session={id:7,user_id:12,chat_id:-100,thread_id:88,status:"active",prompt_id:201};
@@ -64,15 +64,15 @@ test("мини-приложение показывает зону и число 
  const check=Object.entries(fields).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>key+"="+value).join("\n");
  const hash=[...await sign(secret,check)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
  const initData=new URLSearchParams({...fields,hash}).toString();
- let sentDocument,aiStarted=0,releaseTelegram,signalTelegram;
- const telegramGate=new Promise(resolve=>{releaseTelegram=resolve;}),telegramStarted=new Promise(resolve=>{signalTelegram=resolve;}),jobs=[];
+ let telegramCalls=0,aiStarted=0;
+ const jobs=[];
  const ctx={cfg:{labelMiniApp:true,groupId:-100,aiModels:["first","second"]},db:{
   one:async sql=>sql.includes("COUNT(*)")?{n:2}:sql.includes("SELECT id,status,result_summary")?{id:4,status:"done",result_summary:JSON.stringify({status:"ok",items:[{name:"Маффин",verdict:"ПРОХОДИТ"}]})}:{...session,
    created_at:new Date().toISOString(),items:JSON.stringify([{text:"Маркировка на линии начинения"}]),item_index:0},
   run:async()=>({changes:1,lastId:8}),all:async()=>[],
  },ai:{run:async()=>{aiStarted++;return JSON.stringify({items:[{name:"Маффин",state:"ok",dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}]});}},
  deferLabelJob:job=>jobs.push(job),
- tg:{safe:async(method,form)=>{assert.equal(method,"sendDocument");sentDocument=form.get("document");signalTelegram();await telegramGate;return {message_id:501,date:0,document:{file_id:"uploaded"}};}}};
+ tg:{safe:async()=>{telegramCalls++;throw Error("Зелёный снимок не должен попадать в Telegram до проверки");}}};
  const response=await handleLabelUploadStatus(ctx,new Request("https://bot.example/label-upload/status",{
   method:"POST",body:JSON.stringify({initData})}),token);
  assert.equal(response.status,200);
@@ -87,21 +87,17 @@ test("мини-приложение показывает зону и число 
   method:"POST",body:JSON.stringify({initData:initData.replace("_camera","_gallery")})}),token);
  assert.equal(tampered.status,403);
  const form=new FormData();form.append("initData",initData);form.append("photo",new File([new Uint8Array([0xff,0xd8,0xff])],"label.jpg",{type:"image/jpeg"}));
- const uploadPromise=handleLabelUpload(ctx,new Request("https://bot.example/label-upload",{method:"POST",body:form}),token);
- await telegramStarted;
- await Promise.resolve();
- assert.equal(aiStarted,2,"распознавание стартует, пока Telegram ещё сохраняет фото");
- releaseTelegram();
- const uploaded=await uploadPromise;
+ const uploaded=await handleLabelUpload(ctx,new Request("https://bot.example/label-upload",{method:"POST",body:form}),token);
  await Promise.all(jobs);
  assert.deepEqual(await uploaded.json(),{ok:true,count:3});
- assert.equal(sentDocument.type,"image/jpeg");
+ assert.equal(aiStarted,2);
+ assert.equal(telegramCalls,0);
  assert.equal(ctx.cfg.labelMiniApp,true);
  const html=await labelUploadPage().text();
  assert.match(html,/Снять маркировку/);assert.match(html,/Выбрать фото из альбома/);
  assert.match(html,/Наклейка целиком внутри рамки/);
  assert.match(html,/getUserMedia/);assert.match(html,/gallery\.showPicker/);
- assert.match(html,/Отправляю фото/);
+ assert.match(html,/Проверяю фото/);
  assert.match(html,/autoScan/);assert.match(html,/Маркировка в норме/);
  new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
 });
@@ -112,6 +108,39 @@ test("совпадение начальной даты у того же прод
  assert.deepEqual(duplicateLabelStarts([row,{...row}]),[false,true]);
  assert.deepEqual(duplicateLabelStarts([row],[ [ {...row,name:"Другой продукт"} ] ]),[false]);
  assert.deepEqual(duplicateLabelStarts([{...row,dateRowsAgreed:false}],[[row]]),[false]);
+});
+
+test("камера не отправляет зелёную маркировку в Telegram, а сомнительную отправляет с фото",async()=>{
+ const tz="Europe/Moscow",stamp=offset=>{
+  const parts=Object.fromEntries(new Intl.DateTimeFormat("en-GB",{timeZone:tz,day:"2-digit",month:"2-digit",year:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date(Date.now()+offset)).map(p=>[p.type,p.value]));
+  return `${parts.day}.${parts.month}.${parts.year}, ${parts.hour}:${parts.minute}`;
+ };
+ async function check(expiryOffset,source="mini_camera"){
+  const sent=[],updates=[];
+  const item={name:"Томаты",state:"ok",unlabeledDates:true,dateRows:[stamp(-3600000),stamp(expiryOffset)],temperature:"+2 +6",productMatch:"unknown",observedZone:"unknown"};
+  const job={id:9,session_id:7,chat_id:-100,thread_id:88,item_index:0,run_items:JSON.stringify([{text:"Маркировка на линии начинения"}]),source,message_id:-200, file_id:"",submitted_at:new Date().toISOString()};
+  const ctx={cfg:{aiModels:["first","second"],labelTimezone:tz,labelHours:"24/7"},db:{
+   all:async sql=>sql.includes("WHERE s.status='active'")?[job]:[],
+   one:async sql=>sql.includes("FROM label_sessions")?{status:"active",prompt_id:201}:{status:"done",result_message_ids:"[]"},
+   getSetting:async()=>null,
+   run:async(sql,...args)=>{updates.push({sql,args});return {changes:1};},
+  },tg:{download:async()=>{throw Error("Фото уже в памяти");},safe:async(method,form)=>{sent.push({method,form});return {message_id:501,document:{file_id:"uploaded"}};},send:async()=>{sent.push({method:"sendMessage"});return {message_id:502};},del:async()=>{sent.push({method:"deleteMessage"});}},
+  ai:{run:async()=>JSON.stringify({items:[item]})}};
+  await processLabelJobs(ctx,9,new Uint8Array([0xff,0xd8,0xff]));
+  const saved=updates.find(update=>update.sql.includes("SET status='done'"));
+  assert.ok(saved);
+  return {status:JSON.parse(saved.args[1]).status,sent,updates};
+ }
+ const green=await check(24*3600000);
+ assert.equal(green.status,"ok");
+ assert.deepEqual(green.sent,[]);
+ const galleryGreen=await check(24*3600000,"mini_gallery");
+ assert.equal(galleryGreen.status,"ok");
+ assert.deepEqual(galleryGreen.sent,[]);
+ const bad=await check(-2*3600000);
+ assert.notEqual(bad.status,"ok");
+ assert.deepEqual(bad.sent.map(entry=>entry.method),["sendDocument","sendMessage"]);
+ assert.equal(bad.sent[0].form.get("document").type,"image/jpeg");
 });
 
 test("удаление последнего фото исключает его из проверки и удаляет ответ",async()=>{

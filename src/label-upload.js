@@ -55,23 +55,15 @@ export async function handleLabelUpload(ctx,req,token){
  if(!file||typeof file==="string"||file.size<1||file.size>8*1024*1024||!["image/jpeg","image/png"].includes(file.type))return json({error:"Выберите JPG или PNG до 8 МБ."},400);
  const n=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",s.id);
  if(n.n>=30)return json({error:"Лимит 30 фото."},409);
- const form=new FormData();
- form.append("chat_id",String(s.chat_id));
- if(s.thread_id)form.append("message_thread_id",String(s.thread_id));
- form.append("reply_parameters",JSON.stringify({message_id:s.prompt_id,allow_sending_without_reply:true}));
- form.append("document",file,"label."+ (file.type==="image/png"?"png":"jpg"));
- form.append("disable_notification","true");
- // Keep the validated upload bytes for the immediate check. A cron retry can
- // still download the Telegram file if this Worker invocation is interrupted.
+ // The Mini App sends the image directly to OCR. Telegram receives the photo
+ // only if the resulting label needs attention.
  const imageBytes=new Uint8Array(await file.arrayBuffer());
  const zone=labelZone(JSON.parse(s.items)[s.item_index]);
- // Begin OCR while Telegram stores the same photo. The result is committed
- // only after sendDocument succeeds and the photo has a database row.
- const preRead=s.uploadMode==="camera"&&ctx.deferLabelJob?
-  readUploadedLabelImage(ctx,zone,imageBytes).catch(error=>{console.warn("Fast label OCR:",String(error));return null;}):null;
- const msg=await ctx.tg.safe("sendDocument",form);
- if(!msg?.document?.file_id)return json({error:"Не удалось отправить фото."},502);
- if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id,s.uploadMode==="camera"?"mini_camera":"mini_gallery",imageBytes,preRead)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
+ const preRead=ctx.deferLabelJob?
+  readUploadedLabelImage(ctx,zone,imageBytes,s.uploadMode==="camera").catch(error=>{console.warn("Label OCR:",String(error));return null;}):null;
+ const random=crypto.getRandomValues(new Uint16Array(1))[0]&4095;
+ const msg={message_id:-(Date.now()*4096+random),date:Math.floor(Date.now()/1000)};
+ if(!(await enqueueLabelPhoto(ctx,s,msg,"",s.uploadMode==="camera"?"mini_camera":"mini_gallery",imageBytes,preRead)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
  return json({ok:true,count:n.n+1});
 }
 export async function handleLabelUploadUndo(ctx,req,token){
@@ -115,7 +107,7 @@ export function labelUploadPage(){
   const result=latest.result,kind=result.status;
   const label=kind==="ok"?"🟢 Маркировка в норме":kind==="bad"?"🔴 Маркировка не в норме":"🟠 Маркировка под вопросом";
   const names=(result.items||[]).map(x=>x.name).filter(Boolean).join(", ");
-  markScan(kind,label);show(label+(names?" — "+names:"")+(kind==="review"?". Поднесите этикетку ближе: камера проверит новый кадр сама. «Переснять» заменит прежний снимок.":kind==="bad"?". Подробности отправлены в группу.":""));
+  markScan(kind,label);show(label+(names?" — "+names:"")+(kind==="review"?". Поднесите этикетку ближе: камера проверит новый кадр сама. Фото и причина отправляются в группу. «Переснять» заменит прежний снимок.":kind==="bad"?". Фото и причина отправляются в группу.":""));
   rescan.hidden=!cameraMode||kind!=="review";
   latestSeen=latest.id;return true;
  }
@@ -147,7 +139,7 @@ export function labelUploadPage(){
    }else{
     byId("galleryPane").hidden=false;
     if(count<limit){
-     show("Отправлено фото: "+count+". Выберите снимки из альбома.");
+     show("Проверок: "+count+". Выберите снимки из альбома.");
      try{if(gallery.showPicker)gallery.showPicker();else gallery.click();}
      catch{try{gallery.click();}catch{}}
     }
@@ -253,12 +245,12 @@ export function labelUploadPage(){
   try{
    for(const f of list){
     if(count>=limit)throw Error("Достигнут лимит "+limit+" фото.");
-    show("Отправляю фото "+(done+1)+" из "+list.length+"…");
+    show("Проверяю фото "+(done+1)+" из "+list.length+"…");
     const data=new FormData(),photo=await prepare(f);data.append("initData",app.initData);data.append("photo",photo,photo.type==="image/png"?"photo.png":"photo.jpg");
     const r=await fetch("/label-upload",{method:"POST",body:data});const result=await r.json();if(!r.ok||!result.ok)throw Error(result.error||"Ошибка отправки.");
-    done++;count=result.count;show("Отправлено фото: "+count+". Можно снять ещё.");
+    done++;count=result.count;show("Проверок: "+count+". Можно снять ещё.");
    }
-   show("Отправлено: "+done+" фото. Проверяю маркировку…");
+   show("Принято: "+done+" фото. Проверяю маркировку…");
   }catch(error){show("Отправлено: "+done+" из "+list.length+". "+String(error.message),true);}
   finally{inputs.forEach(input=>input.value="");allow(ready&&!scanBusy);send.disabled=false;close.disabled=false;}
   return done===list.length;
