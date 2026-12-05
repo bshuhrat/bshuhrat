@@ -1,4 +1,4 @@
-import { enqueueLabelPhoto, labelZone, undoLastLabelPhoto } from "./labels.js";
+import { enqueueLabelPhoto, labelZone, readUploadedLabelImage, undoLastLabelPhoto } from "./labels.js";
 
 const enc=new TextEncoder();
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json","cache-control":"no-store"}});
@@ -64,9 +64,14 @@ export async function handleLabelUpload(ctx,req,token){
  // Keep the validated upload bytes for the immediate check. A cron retry can
  // still download the Telegram file if this Worker invocation is interrupted.
  const imageBytes=new Uint8Array(await file.arrayBuffer());
+ const zone=labelZone(JSON.parse(s.items)[s.item_index]);
+ // Begin OCR while Telegram stores the same photo. The result is committed
+ // only after sendDocument succeeds and the photo has a database row.
+ const preRead=s.uploadMode==="camera"&&ctx.deferLabelJob?
+  readUploadedLabelImage(ctx,zone,imageBytes).catch(error=>{console.warn("Fast label OCR:",String(error));return null;}):null;
  const msg=await ctx.tg.safe("sendDocument",form);
  if(!msg?.document?.file_id)return json({error:"Не удалось отправить фото."},502);
- if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id,s.uploadMode==="camera"?"mini_camera":"mini_gallery",imageBytes)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
+ if(!(await enqueueLabelPhoto(ctx,s,msg,msg.document.file_id,s.uploadMode==="camera"?"mini_camera":"mini_gallery",imageBytes,preRead)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
  return json({ok:true,count:n.n+1});
 }
 export async function handleLabelUploadUndo(ctx,req,token){
@@ -121,10 +126,10 @@ export function labelUploadPage(){
  }
  async function waitResult(){
   let latest=null;
-  for(let n=0;n<26;n++){
+  for(let n=0;n<36;n++){
    latest=await checkResult();
    if(latest?.status==="done"&&showResult(latest))return;
-   await new Promise(resolve=>setTimeout(resolve,1800));
+   await new Promise(resolve=>setTimeout(resolve,n<12?350:1800));
   }
   latestSeen=latest?.id||0;rescan.hidden=!cameraMode||!latestSeen;
   markScan("review","🟠 Обработка продолжается");show("Ответ задержался. Можно переснять маркировку крупнее.");

@@ -64,12 +64,15 @@ test("мини-приложение показывает зону и число 
  const check=Object.entries(fields).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>key+"="+value).join("\n");
  const hash=[...await sign(secret,check)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
  const initData=new URLSearchParams({...fields,hash}).toString();
- let sentDocument;
- const ctx={cfg:{labelMiniApp:true,groupId:-100},db:{
+ let sentDocument,aiStarted=0,releaseTelegram,signalTelegram;
+ const telegramGate=new Promise(resolve=>{releaseTelegram=resolve;}),telegramStarted=new Promise(resolve=>{signalTelegram=resolve;}),jobs=[];
+ const ctx={cfg:{labelMiniApp:true,groupId:-100,aiModels:["first","second"]},db:{
   one:async sql=>sql.includes("COUNT(*)")?{n:2}:sql.includes("SELECT id,status,result_summary")?{id:4,status:"done",result_summary:JSON.stringify({status:"ok",items:[{name:"Маффин",verdict:"ПРОХОДИТ"}]})}:{...session,
    created_at:new Date().toISOString(),items:JSON.stringify([{text:"Маркировка на линии начинения"}]),item_index:0},
-  run:async()=>({changes:1}),
- },tg:{safe:async(method,form)=>{assert.equal(method,"sendDocument");sentDocument=form.get("document");return {message_id:501,date:0,document:{file_id:"uploaded"}};}}};
+  run:async()=>({changes:1,lastId:8}),all:async()=>[],
+ },ai:{run:async()=>{aiStarted++;return JSON.stringify({items:[{name:"Маффин",state:"ok",dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}]});}},
+ deferLabelJob:job=>jobs.push(job),
+ tg:{safe:async(method,form)=>{assert.equal(method,"sendDocument");sentDocument=form.get("document");signalTelegram();await telegramGate;return {message_id:501,date:0,document:{file_id:"uploaded"}};}}};
  const response=await handleLabelUploadStatus(ctx,new Request("https://bot.example/label-upload/status",{
   method:"POST",body:JSON.stringify({initData})}),token);
  assert.equal(response.status,200);
@@ -84,7 +87,13 @@ test("мини-приложение показывает зону и число 
   method:"POST",body:JSON.stringify({initData:initData.replace("_camera","_gallery")})}),token);
  assert.equal(tampered.status,403);
  const form=new FormData();form.append("initData",initData);form.append("photo",new File([new Uint8Array([0xff,0xd8,0xff])],"label.jpg",{type:"image/jpeg"}));
- const uploaded=await handleLabelUpload(ctx,new Request("https://bot.example/label-upload",{method:"POST",body:form}),token);
+ const uploadPromise=handleLabelUpload(ctx,new Request("https://bot.example/label-upload",{method:"POST",body:form}),token);
+ await telegramStarted;
+ await Promise.resolve();
+ assert.equal(aiStarted,2,"распознавание стартует, пока Telegram ещё сохраняет фото");
+ releaseTelegram();
+ const uploaded=await uploadPromise;
+ await Promise.all(jobs);
  assert.deepEqual(await uploaded.json(),{ok:true,count:3});
  assert.equal(sentDocument.type,"image/jpeg");
  assert.equal(ctx.cfg.labelMiniApp,true);

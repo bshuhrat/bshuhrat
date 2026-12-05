@@ -360,12 +360,12 @@ export async function handleLabelPhoto(ctx,msg) {
   if(!(await enqueueLabelPhoto(ctx,session,msg))) await ctx.tg.reply(msg,"Фото не принято: проверка закрыта или лимит 30 фото.");
   return true;
 }
-export async function enqueueLabelPhoto(ctx,session,msg,fileId=null,source="telegram",imageBytes=null) {
+export async function enqueueLabelPhoto(ctx,session,msg,fileId=null,source="telegram",imageBytes=null,preRead=null) {
   const imageFileId=fileId||msg.photo?.at(-1)?.file_id||msg.document?.file_id;
   if(!imageFileId)return false;
   const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at,source) SELECT id,?,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=? AND status!='discarded')<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),source,session.id,session.id);
   if(inserted.changes) {
-    if(ctx.deferLabelJob) ctx.deferLabelJob(processLabelJobs(ctx,inserted.lastId,imageBytes));
+    if(ctx.deferLabelJob) ctx.deferLabelJob(processLabelJobs(ctx,inserted.lastId,imageBytes,preRead));
     return true;
   }
   return !!(await ctx.db.one("SELECT id FROM label_photos WHERE session_id=? AND message_id=?",session.id,msg.message_id));
@@ -552,7 +552,13 @@ export function doughFefoPriority(results,tz,now=Date.now(),zoneKey="dough") {
     return {name:sorted[0].name,first:sorted[0].expires};
   });
 }
-export async function processLabelJobs(ctx,photoId=null,imageBytes=null) {
+function labelReadPrompt(zone) {
+  return `Зона чек-листа: ${zone.name}. Прочитай каждую видимую маркировку отдельно. Общий вид без читаемой этикетки не подтверждает срок. Не переносить дату готовности в поле срока годности. ${labelZonePrompt(zone)}`;
+}
+export function readUploadedLabelImage(ctx,zone,imageBytes) {
+  return readLabelImage(ctx,null,SYSTEM,labelReadPrompt(zone),{zoneKey:zone.key,fast:true,imageBytes});
+}
+export async function processLabelJobs(ctx,photoId=null,imageBytes=null,preRead=null) {
   const now=nowIso();
   const jobs=await ctx.db.all(`SELECT p.*,s.chat_id,s.thread_id,s.run_id,s.item_index,r.items AS run_items FROM label_photos p
     JOIN label_sessions s ON s.id=p.session_id JOIN checklist_runs r ON r.id=s.run_id
@@ -568,7 +574,8 @@ export async function processLabelJobs(ctx,photoId=null,imageBytes=null) {
     const hours=await labelHours(ctx,job.chat_id);
     const observed=Date.parse(job.submitted_at)||Date.now();
     try {
-      items=await readLabelImage(ctx,job.file_id,SYSTEM,`Зона чек-листа: ${zone.name}. Прочитай каждую видимую маркировку отдельно. Общий вид без читаемой этикетки не подтверждает срок. Не переносить дату готовности в поле срока годности. ${labelZonePrompt(zone)}`,{zoneKey:zone.key,fast:job.source==="mini_camera",imageBytes});
+      items=preRead?await preRead:null;
+      if(!items)items=await readLabelImage(ctx,job.file_id,SYSTEM,labelReadPrompt(zone),{zoneKey:zone.key,fast:job.source==="mini_camera",imageBytes});
       if(!items.length) items=[{name:"Фото",state:"unclear",expires:"",issue:"Продукты или маркировки не распознаны"}];
     } catch {
       items=[{name:"Фото",state:"unclear",expires:"",issue:"ИИ недоступен или не распознал маркировку. Переснимите или проверьте вручную."}];
