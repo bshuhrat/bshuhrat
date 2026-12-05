@@ -206,6 +206,15 @@ test("мини-приложение проверяет загруженные б
  assert.equal(read.dateRowsAgreed,true);
  assert.equal(read.expiryRowAgreed,true);
 });
+test("камера перепроверяет сомнительную этикетку без задержки на повторную обрезку",async()=>{
+ let calls=0;
+ const ctx={cfg:{aiModels:["only"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},
+  images:{info:async()=>{throw Error("Камера уже обрезала кадр");}},
+  ai:{run:async()=>{calls++;return JSON.stringify({items:[a]});}}};
+ const [read]=await readLabelImage(ctx,"photo","","",{zoneKey:"topping",fast:true});
+ assert.equal(calls,2);
+ assert.equal(read.dateRowsAgreed,true);
+});
 test("ошибка первого провайдера не мешает перепроверить ответ доступного",async()=>{
  const calls=[];
  const ctx={cfg:{aiModels:["broken","available"]},tg:{download:async()=>new Uint8Array([0xff,0xd8,0xff])},ai:{run:async model=>{

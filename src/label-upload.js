@@ -102,7 +102,7 @@ export function labelUploadPage(){
  const app=window.Telegram?.WebApp;app?.ready();app?.expand?.();
  const byId=id=>document.getElementById(id);
  const status=byId("status"),zone=byId("zone"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),rescan=byId("rescan"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
- let ready=false,cameraMode=false,count=0,limit=30,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,latestSeen=0;
+ let ready=false,cameraMode=false,count=0,limit=30,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,lastScanAt=0,latestSeen=0;
  function show(message,error=false){status.textContent=message;status.classList.toggle("error",error);}
  function markScan(kind,message){guide.classList.remove("ok","bad","review");scanBadge.classList.remove("ok","bad","review");if(kind){guide.classList.add(kind);scanBadge.classList.add(kind);}scanBadge.textContent=message;}
  function showResult(latest){
@@ -110,7 +110,7 @@ export function labelUploadPage(){
   const result=latest.result,kind=result.status;
   const label=kind==="ok"?"🟢 Маркировка в норме":kind==="bad"?"🔴 Маркировка не в норме":"🟠 Маркировка под вопросом";
   const names=(result.items||[]).map(x=>x.name).filter(Boolean).join(", ");
-  markScan(kind,label);show(label+(names?" — "+names:"")+(kind==="review"?". Переснимите маркировку крупнее.":kind==="bad"?". Подробности отправлены в группу.":""));
+  markScan(kind,label);show(label+(names?" — "+names:"")+(kind==="review"?". Поднесите этикетку ближе: камера проверит новый кадр сама. «Переснять» заменит прежний снимок.":kind==="bad"?". Подробности отправлены в группу.":""));
   rescan.hidden=!cameraMode||kind!=="review";
   latestSeen=latest.id;return true;
  }
@@ -156,6 +156,8 @@ export function labelUploadPage(){
   try{
    if(!navigator.mediaDevices?.getUserMedia)throw Error("Камера недоступна в Telegram на этом телефоне.");
    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:3840},height:{ideal:2160}},audio:false});
+   const track=stream.getVideoTracks()[0];
+   try{if(track?.getCapabilities?.().focusMode?.includes("continuous"))await track.applyConstraints({advanced:[{focusMode:"continuous"}]});}catch{}
    preview.srcObject=stream;await preview.play();shutter.disabled=false;
    show("Наведите рамку на маркировку. Камера снимет чёткий кадр автоматически. Кнопка съёмки — запасной вариант.");
    scanTimer=setInterval(autoScan,450);
@@ -193,22 +195,23 @@ export function labelUploadPage(){
  }
  function sampleFrame(){
   if(!preview.videoWidth||!preview.videoHeight)return null;
-  const {left,top,right,bottom}=frameRect(),canvas=document.createElement("canvas");canvas.width=48;canvas.height=32;
-  const context=canvas.getContext("2d",{willReadFrequently:true});context.drawImage(preview,left,top,right-left,bottom-top,0,0,48,32);
-  const raw=context.getImageData(0,0,48,32).data,pixels=new Uint8Array(48*32);
-  let sum=0,edges=0;
-  for(let i=0;i<pixels.length;i++){const j=i*4;pixels[i]=(raw[j]*3+raw[j+1]*6+raw[j+2])/10;sum+=pixels[i];if(i%48)edges+=Math.abs(pixels[i]-pixels[i-1]);}
-  const mean=sum/pixels.length;
-  if(mean<35||mean>245||edges/pixels.length<8)return null;
+  const {left,top,right,bottom}=frameRect(),canvas=document.createElement("canvas"),width=96,height=64;canvas.width=width;canvas.height=height;
+  const context=canvas.getContext("2d",{willReadFrequently:true});context.drawImage(preview,left,top,right-left,bottom-top,0,0,width,height);
+  const raw=context.getImageData(0,0,width,height).data,pixels=new Uint8Array(width*height);
+  let sum=0,sumSquares=0,edges=0;
+  for(let i=0;i<pixels.length;i++){const j=i*4;pixels[i]=(raw[j]*3+raw[j+1]*6+raw[j+2])/10;sum+=pixels[i];sumSquares+=pixels[i]*pixels[i];if(i%width)edges+=Math.abs(pixels[i]-pixels[i-1]);if(i>=width)edges+=Math.abs(pixels[i]-pixels[i-width]);}
+  canvas.width=0;canvas.height=0;
+  const mean=sum/pixels.length,variance=sumSquares/pixels.length-mean*mean;
+  if(mean<30||mean>250||variance<120||edges/pixels.length<6)return null;
   return pixels;
  }
  function frameDifference(a,b){if(!a||!b)return Infinity;let delta=0;for(let i=0;i<a.length;i++)delta+=Math.abs(a[i]-b[i]);return delta/a.length;}
  async function autoScan(){
   if(!ready||!stream||scanBusy||captured||count>=limit||document.visibilityState==="hidden")return;
-  let current;try{current=sampleFrame();}catch{return;}if(!current){stableFrame=null;return;}
-  if(needNewFrame){if(frameDifference(current,lastFrame)<16)return;needNewFrame=false;stableFrame=null;rescan.hidden=true;markScan(null,"Новая маркировка — держите камеру ровно");}
-  if(!stableFrame||frameDifference(current,stableFrame)>7){stableFrame=current;return;}
-  scanBusy=true;lastFrame=current;stableFrame=null;needNewFrame=true;allow(false);
+  let current;try{current=sampleFrame();}catch{return;}if(!current){stableFrame=null;if(!needNewFrame)markScan(null,"Наведите этикетку ближе и держите ровно");return;}
+  if(needNewFrame){if(Date.now()-lastScanAt<1500||frameDifference(current,lastFrame)<8)return;needNewFrame=false;stableFrame=null;rescan.hidden=true;markScan(null,"Новая маркировка — держите камеру ровно");}
+  if(!stableFrame||frameDifference(current,stableFrame)>6){stableFrame=current;return;}
+  scanBusy=true;lastFrame=current;lastScanAt=Date.now();stableFrame=null;needNewFrame=true;allow(false);
   try{markScan(null,"Считываю маркировку…");show("Снимок отправлен на проверку. Ожидаю результат…");
    const blob=await captureBlob();if(await uploadFiles([blob]))await waitResult();
   }catch(error){markScan("review","🟠 Не удалось проверить");show(String(error.message),true);}

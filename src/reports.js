@@ -672,13 +672,15 @@ export async function readLabelImage(ctx,fileId,system,prompt,{zoneKey,fast=fals
  return collectLabelReads(models,read,{
   // Camera: aim for a result in ~10 seconds including OCR; unresolved reads
   // stay orange. Gallery retains the longer, more thorough path.
-  hedgeMs:fast?2500:5000,
-  deadlineMs:fast?6500:18000,
-  refineTimeoutMs:fast?1500:12000,
+  hedgeMs:fast?2000:5000,
+  deadlineMs:fast?7000:18000,
+  refineTimeoutMs:fast?3000:12000,
   zoneKey,
   refine:async reads=>{
    const index=reads[0].index;
-   const crops=await labelCrops(ctx.images,bytes,reads.flatMap(read=>read.items));
+   // The in-app camera already crops the label; avoid a second image-service
+   // round trip so the blind re-read can use the fast budget for OCR.
+   const crops=fast?[]:await labelCrops(ctx.images,bytes,reads.flatMap(read=>read.items));
    const focusedImage={...image,views:crops.map(crop=>({mime:"image/jpeg",b64:toBase64(crop)}))};
    const pairPrompt=zoneKey==="dough"&&reads.some(read=>read.items.filter(item=>isPizzaSauce(item.name)).length>=2)
     ?" Если две наклейки пицца-соуса находятся на одном контейнере, верни одну запись sauceLabels с отдельными датами и режимами cold/working. Если контейнеры разные, оставь две записи. Не угадывай связь по одному лишь названию.":"";
