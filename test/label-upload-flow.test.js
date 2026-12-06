@@ -50,7 +50,7 @@ test("пересъёмка сразу открывает новую провер
  assert.equal(sends[0][2].silent,true);
  assert.equal(sends[0][2].markup.inline_keyboard.length,2);
  assert.deepEqual(sends[0][2].markup.inline_keyboard[0].map(button=>button.url),
-  ["https://t.me/MyBot?startapp=label_8_camera"]);
+  ["https://t.me/MyBot?startapp=label_8_camera","https://t.me/MyBot?startapp=label_8_gallery"]);
 });
 
 test("мини-приложение показывает зону и число отправленных фото",async()=>{
@@ -95,7 +95,8 @@ test("мини-приложение показывает зону и число 
  assert.equal(ctx.cfg.labelMiniApp,true);
  const html=await labelUploadPage().text();
  const cameraPane=html.split('<section id="cameraPane" hidden>')[1].split('</section>')[0];
- assert.match(cameraPane,/<div class="captureActions"><button id="shutter"[^>]*>📷 Снять<\/button><label id="galleryAction"[^>]*>🖼 Загрузить<\/label><\/div>/);
+ assert.match(cameraPane,/<button id="shutter"[^>]*>📷 Снять маркировку<\/button>/);
+ assert.doesNotMatch(cameraPane,/galleryAction|galleryFallback|id="gallery"/);
  assert.match(html,/<\/section>\s*<section id="galleryPane" hidden>/);
  assert.match(html,/Загрузить из альбома/);
  assert.match(html,/Наклейка целиком внутри рамки/);

@@ -17,7 +17,10 @@ const UNCONFIRMED_LABEL_READ=/Даты не подтверждены двумя 
 export function sessionButtons(ctx,run,index,sessionId) {
   const name=ctx.cfg.botUsername;
   const upload=ctx.cfg.labelMiniApp && /^[a-zA-Z0-9_]+$/.test(name||"")
-    ? [{text:"📷 Проверить маркировку",url:`https://t.me/${name}?startapp=label_${sessionId}_camera`}]
+    ? [
+      {text:"📷 Камера",url:`https://t.me/${name}?startapp=label_${sessionId}_camera`},
+      {text:"🖼 Загрузить",url:`https://t.me/${name}?startapp=label_${sessionId}_gallery`}
+    ]
     : [{text:"ℹ️ Как отправить фото",callback_data:`lu:${sessionId}`}];
   return {inline_keyboard:[upload,[{text:"✅ Завершить",callback_data:`cl:${run}:lf:${index}`}]]};
 }

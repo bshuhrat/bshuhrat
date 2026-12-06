@@ -116,18 +116,18 @@ export function labelUploadPage(){
  #scanBadge{position:absolute;left:5%;right:5%;bottom:5%;padding:10px;border-radius:10px;background:#111c;color:#fff;text-align:center;font-weight:700}
  #scanBadge.ok{background:#087d3c}#scanBadge.bad{background:#af1728}#scanBadge.review{background:#9e6100}
  #guide span{position:absolute;top:-37px;left:0;right:0;text-align:center;color:#fff;font-size:15px;text-shadow:0 1px 3px #000}
- .row,.captureActions{display:flex;gap:10px}.row button,.captureActions>*{flex:1;min-width:0}.captureActions>*{margin:10px 0;padding:16px 6px;font-size:16px}.hint{font-size:14px;opacity:.8}
+ .row{display:flex;gap:10px}.row button{flex:1}.hint{font-size:14px;opacity:.8}
  </style></head><body><h1>Фото маркировки</h1><button id="zone" class="secondary" disabled>Открываю проверку…</button>
  <section id="zonePicker" hidden><p>Выберите зону для следующих фото:</p><div id="recentZones"></div><button id="allZoneToggle" class="secondary" hidden>Все зоны</button><div id="allZones" hidden></div></section>
  <section id="cameraPane" hidden><div id="cameraView"><video id="preview" autoplay playsinline muted></video><img id="shot" alt="Снятая маркировка" hidden><div id="guide"><span>Наклейка целиком внутри рамки</span></div><div id="scanBadge">Наведите камеру на маркировку</div></div>
- <div class="captureActions"><button id="shutter" aria-label="Снять маркировку" disabled>📷 Снять</button><label id="galleryAction" for="gallery" class="action secondary disabled" aria-disabled="true">🖼 Загрузить</label></div><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div><button id="rescan" class="secondary" hidden>↩️ Переснять маркировку</button>
+ <button id="shutter" disabled>📷 Снять маркировку</button><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div><button id="rescan" class="secondary" hidden>↩️ Переснять маркировку</button>
  <label id="nativeCamera" class="action secondary" hidden>Обычная камера телефона<input id="camera" type="file" accept="image/*" capture="environment" disabled></label>
  <p class="hint">Для двух наклеек на одной ёмкости поместите обе в рамку.</p></section>
  <section id="galleryPane" hidden><p>Выберите фото этикетки. Можно выбрать несколько снимков сразу.</p><label id="galleryFallback" for="gallery" class="action secondary disabled" aria-disabled="true">🖼 Загрузить из альбома</label></section><input id="gallery" type="file" accept="image/*" multiple disabled>
  <p id="status" role="status" aria-live="polite">Проверяю доступ…</p><button id="undo" class="secondary" disabled>↩️ Удалить последнее фото</button><button id="close" class="secondary">Вернуться в чат</button><script>
  const app=window.Telegram?.WebApp;app?.ready();app?.expand?.();
  const byId=id=>document.getElementById(id);
- const status=byId("status"),zone=byId("zone"),zonePicker=byId("zonePicker"),recentZoneButtons=byId("recentZones"),allZoneButtons=byId("allZones"),allZoneToggle=byId("allZoneToggle"),camera=byId("camera"),gallery=byId("gallery"),galleryAction=byId("galleryAction"),galleryFallback=byId("galleryFallback"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),rescan=byId("rescan"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
+ const status=byId("status"),zone=byId("zone"),zonePicker=byId("zonePicker"),recentZoneButtons=byId("recentZones"),allZoneButtons=byId("allZones"),allZoneToggle=byId("allZoneToggle"),camera=byId("camera"),gallery=byId("gallery"),galleryFallback=byId("galleryFallback"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),rescan=byId("rescan"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
  let ready=false,cameraMode=false,count=0,limit=30,zones=[],recentZoneKeys=[],selectedZoneKey=null,fixedZoneName="",zoneBusy=false,uploadBusy=false,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,lastScanAt=0,latestSeen=0;
  function show(message,error=false){status.textContent=message;status.classList.toggle("error",error);}
  function markScan(kind,message){guide.classList.remove("ok","bad","review");scanBadge.classList.remove("ok","bad","review");if(kind){guide.classList.add(kind);scanBadge.classList.add(kind);}scanBadge.textContent=message;}
@@ -149,7 +149,7 @@ export function labelUploadPage(){
    const r=await fetch("/label-upload/zone",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData,zoneKey:key})});
    const data=await r.json();if(!r.ok||!data.ok)throw Error(data.error||"Не удалось выбрать зону.");
    needNewFrame=!!lastFrame;stableFrame=null;selectedZoneKey=data.selectedZoneKey;recentZoneKeys=data.recentZoneKeys;
-   zonePicker.hidden=true;markScan(null,"Наведите камеру на маркировку");show("Зона: "+data.zone+". Наведите камеру на следующую этикетку.");
+   zonePicker.hidden=true;markScan(null,"Наведите камеру на маркировку");show("Зона: "+data.zone+(cameraMode?". Наведите камеру на следующую этикетку.":". Нажмите «Загрузить из альбома»."));
   }catch(error){show(String(error.message),true);}
   finally{zoneBusy=false;renderZones();allow(true);}
  }
@@ -179,7 +179,7 @@ export function labelUploadPage(){
   latestSeen=latest?.id||0;rescan.hidden=!cameraMode||!latestSeen;
   markScan("review","🟠 Обработка продолжается");show("Ответ задержался. Можно переснять маркировку крупнее.");
  }
- function allow(enabled){const canUpload=enabled&&!zoneBusy&&!!selectedZoneKey&&count<limit;inputs.forEach(input=>input.disabled=!canUpload);for(const action of [galleryAction,galleryFallback]){action.classList.toggle("disabled",!canUpload);action.setAttribute("aria-disabled",String(!canUpload));}shutter.disabled=!canUpload||!stream;undo.disabled=!enabled||count<1;zone.disabled=!enabled||zoneBusy||!zones.length;}
+ function allow(enabled){const canUpload=enabled&&!zoneBusy&&!!selectedZoneKey&&count<limit;inputs.forEach(input=>input.disabled=!canUpload);galleryFallback.classList.toggle("disabled",!canUpload);galleryFallback.setAttribute("aria-disabled",String(!canUpload));shutter.disabled=!canUpload||!stream;undo.disabled=!enabled||count<1;zone.disabled=!enabled||zoneBusy||!zones.length;}
  async function openSession(){
   if(!app?.initData){show("Откройте камеру кнопкой в Telegram.",true);return;}
   try{
