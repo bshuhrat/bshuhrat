@@ -94,7 +94,10 @@ test("мини-приложение показывает зону и число 
  assert.equal(telegramCalls,0);
  assert.equal(ctx.cfg.labelMiniApp,true);
  const html=await labelUploadPage().text();
- assert.match(html,/Снять маркировку/);assert.match(html,/Загрузить из альбома/);
+ const cameraPane=html.split('<section id="cameraPane" hidden>')[1].split('</section>')[0];
+ assert.match(cameraPane,/<div class="captureActions"><button id="shutter"[^>]*>📷 Снять<\/button><label id="galleryAction"[^>]*>🖼 Загрузить<\/label><\/div>/);
+ assert.match(html,/<\/section>\s*<section id="galleryPane" hidden>/);
+ assert.match(html,/Загрузить из альбома/);
  assert.match(html,/Наклейка целиком внутри рамки/);
  assert.match(html,/getUserMedia/);assert.match(html,/gallery\.showPicker/);
  assert.match(html,/Проверяю фото/);

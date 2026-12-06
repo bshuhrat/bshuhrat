@@ -116,19 +116,19 @@ export function labelUploadPage(){
  #scanBadge{position:absolute;left:5%;right:5%;bottom:5%;padding:10px;border-radius:10px;background:#111c;color:#fff;text-align:center;font-weight:700}
  #scanBadge.ok{background:#087d3c}#scanBadge.bad{background:#af1728}#scanBadge.review{background:#9e6100}
  #guide span{position:absolute;top:-37px;left:0;right:0;text-align:center;color:#fff;font-size:15px;text-shadow:0 1px 3px #000}
- .row{display:flex;gap:10px}.row button{flex:1}.hint{font-size:14px;opacity:.8}
+ .row,.captureActions{display:flex;gap:10px}.row button,.captureActions>*{flex:1;min-width:0}.captureActions>*{margin:10px 0;padding:16px 6px;font-size:16px}.hint{font-size:14px;opacity:.8}
  </style></head><body><h1>Фото маркировки</h1><button id="zone" class="secondary" disabled>Открываю проверку…</button>
  <section id="zonePicker" hidden><p>Выберите зону для следующих фото:</p><div id="recentZones"></div><button id="allZoneToggle" class="secondary" hidden>Все зоны</button><div id="allZones" hidden></div></section>
  <section id="cameraPane" hidden><div id="cameraView"><video id="preview" autoplay playsinline muted></video><img id="shot" alt="Снятая маркировка" hidden><div id="guide"><span>Наклейка целиком внутри рамки</span></div><div id="scanBadge">Наведите камеру на маркировку</div></div>
- <button id="shutter" disabled>📷 Снять маркировку</button><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div><button id="rescan" class="secondary" hidden>↩️ Переснять маркировку</button>
+ <div class="captureActions"><button id="shutter" aria-label="Снять маркировку" disabled>📷 Снять</button><label id="galleryAction" for="gallery" class="action secondary disabled" aria-disabled="true">🖼 Загрузить</label></div><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div><button id="rescan" class="secondary" hidden>↩️ Переснять маркировку</button>
  <label id="nativeCamera" class="action secondary" hidden>Обычная камера телефона<input id="camera" type="file" accept="image/*" capture="environment" disabled></label>
  <p class="hint">Для двух наклеек на одной ёмкости поместите обе в рамку.</p></section>
- <section id="galleryPane" hidden><p>Выберите фото этикетки. Можно выбрать несколько снимков сразу.</p></section><label class="action secondary">🖼 Загрузить из альбома<input id="gallery" type="file" accept="image/*" multiple disabled></label>
+ <section id="galleryPane" hidden><p>Выберите фото этикетки. Можно выбрать несколько снимков сразу.</p><label id="galleryFallback" for="gallery" class="action secondary disabled" aria-disabled="true">🖼 Загрузить из альбома</label></section><input id="gallery" type="file" accept="image/*" multiple disabled>
  <p id="status" role="status" aria-live="polite">Проверяю доступ…</p><button id="undo" class="secondary" disabled>↩️ Удалить последнее фото</button><button id="close" class="secondary">Вернуться в чат</button><script>
  const app=window.Telegram?.WebApp;app?.ready();app?.expand?.();
  const byId=id=>document.getElementById(id);
- const status=byId("status"),zone=byId("zone"),zonePicker=byId("zonePicker"),recentZoneButtons=byId("recentZones"),allZoneButtons=byId("allZones"),allZoneToggle=byId("allZoneToggle"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),rescan=byId("rescan"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
- let ready=false,cameraMode=false,count=0,limit=30,zones=[],recentZoneKeys=[],selectedZoneKey=null,fixedZoneName="",zoneBusy=false,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,lastScanAt=0,latestSeen=0;
+ const status=byId("status"),zone=byId("zone"),zonePicker=byId("zonePicker"),recentZoneButtons=byId("recentZones"),allZoneButtons=byId("allZones"),allZoneToggle=byId("allZoneToggle"),camera=byId("camera"),gallery=byId("gallery"),galleryAction=byId("galleryAction"),galleryFallback=byId("galleryFallback"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),rescan=byId("rescan"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
+ let ready=false,cameraMode=false,count=0,limit=30,zones=[],recentZoneKeys=[],selectedZoneKey=null,fixedZoneName="",zoneBusy=false,uploadBusy=false,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,lastScanAt=0,latestSeen=0;
  function show(message,error=false){status.textContent=message;status.classList.toggle("error",error);}
  function markScan(kind,message){guide.classList.remove("ok","bad","review");scanBadge.classList.remove("ok","bad","review");if(kind){guide.classList.add(kind);scanBadge.classList.add(kind);}scanBadge.textContent=message;}
  function zoneName(key){return zones.find(item=>item.key===key)?.name||fixedZoneName||"Выберите зону";}
@@ -179,7 +179,7 @@ export function labelUploadPage(){
   latestSeen=latest?.id||0;rescan.hidden=!cameraMode||!latestSeen;
   markScan("review","🟠 Обработка продолжается");show("Ответ задержался. Можно переснять маркировку крупнее.");
  }
- function allow(enabled){inputs.forEach(input=>input.disabled=!enabled||zoneBusy||!selectedZoneKey||count>=limit);shutter.disabled=!enabled||zoneBusy||!selectedZoneKey||!stream||count>=limit;undo.disabled=!enabled||count<1;zone.disabled=!enabled||zoneBusy||!zones.length;}
+ function allow(enabled){const canUpload=enabled&&!zoneBusy&&!!selectedZoneKey&&count<limit;inputs.forEach(input=>input.disabled=!canUpload);for(const action of [galleryAction,galleryFallback]){action.classList.toggle("disabled",!canUpload);action.setAttribute("aria-disabled",String(!canUpload));}shutter.disabled=!canUpload||!stream;undo.disabled=!enabled||count<1;zone.disabled=!enabled||zoneBusy||!zones.length;}
  async function openSession(){
   if(!app?.initData){show("Откройте камеру кнопкой в Telegram.",true);return;}
   try{
@@ -211,7 +211,7 @@ export function labelUploadPage(){
    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:3840},height:{ideal:2160}},audio:false});
    const track=stream.getVideoTracks()[0];
    try{if(track?.getCapabilities?.().focusMode?.includes("continuous"))await track.applyConstraints({advanced:[{focusMode:"continuous"}]});}catch{}
-   preview.srcObject=stream;await preview.play();shutter.disabled=false;
+   preview.srcObject=stream;await preview.play();allow(true);
    show("Наведите рамку на маркировку. Камера снимет чёткий кадр автоматически. Кнопка съёмки — запасной вариант.");
    scanTimer=setInterval(autoScan,450);
   }catch(error){stopCamera();byId("nativeCamera").hidden=false;show("Не удалось открыть камеру с рамкой. Нажмите «Обычная камера телефона».",true);}
@@ -219,7 +219,7 @@ export function labelUploadPage(){
  function resetCapture(){
   if(shotUrl)URL.revokeObjectURL(shotUrl);
   shotUrl=null;captured=null;shot.removeAttribute("src");shot.hidden=true;preview.hidden=false;guide.hidden=false;
-  shutter.hidden=false;retry.hidden=true;send.hidden=true;shutter.disabled=!stream||count>=limit;
+  shutter.hidden=false;retry.hidden=true;send.hidden=true;allow(!scanBusy);
  }
  function frameRect(){
    const view=preview.getBoundingClientRect(),frame=guide.getBoundingClientRect();
@@ -260,7 +260,7 @@ export function labelUploadPage(){
  }
  function frameDifference(a,b){if(!a||!b)return Infinity;let delta=0;for(let i=0;i<a.length;i++)delta+=Math.abs(a[i]-b[i]);return delta/a.length;}
  async function autoScan(){
-  if(!ready||!stream||scanBusy||zoneBusy||!selectedZoneKey||captured||count>=limit||document.visibilityState==="hidden")return;
+  if(!ready||!stream||scanBusy||uploadBusy||zoneBusy||!selectedZoneKey||captured||count>=limit||document.visibilityState==="hidden")return;
   let current;try{current=sampleFrame();}catch{return;}if(!current){stableFrame=null;if(!needNewFrame)markScan(null,"Наведите этикетку ближе и держите ровно");return;}
   if(needNewFrame){if(Date.now()-lastScanAt<1500||frameDifference(current,lastFrame)<8)return;needNewFrame=false;stableFrame=null;rescan.hidden=true;markScan(null,"Новая маркировка — держите камеру ровно");}
   if(!stableFrame||frameDifference(current,stableFrame)>6){stableFrame=current;return;}
@@ -298,7 +298,7 @@ export function labelUploadPage(){
  async function uploadFiles(list){
   if(!ready||!list.length)return false;
   if(!selectedZoneKey){zonePicker.hidden=false;show("Сначала выберите зону.",true);return false;}
-  allow(false);send.disabled=true;close.disabled=true;let done=0;
+  uploadBusy=true;allow(false);send.disabled=true;close.disabled=true;let done=0;
   try{
    for(const f of list){
     if(count>=limit)throw Error("Достигнут лимит "+limit+" фото.");
@@ -309,7 +309,7 @@ export function labelUploadPage(){
    }
    show("Принято: "+done+" фото. Проверяю маркировку…");
   }catch(error){show("Отправлено: "+done+" из "+list.length+". "+String(error.message),true);}
-  finally{inputs.forEach(input=>input.value="");allow(ready&&!scanBusy);send.disabled=false;close.disabled=false;}
+  finally{uploadBusy=false;inputs.forEach(input=>input.value="");allow(ready&&!scanBusy);send.disabled=false;close.disabled=false;}
   return done===list.length;
  }
  inputs.forEach(input=>input.addEventListener("change",async event=>{try{if(await uploadFiles(Array.from(event.target.files||[])))await waitResult();}catch(error){show(String(error.message),true);}}));
