@@ -17,8 +17,7 @@ const UNCONFIRMED_LABEL_READ=/Даты не подтверждены двумя 
 export function sessionButtons(ctx,run,index,sessionId) {
   const name=ctx.cfg.botUsername;
   const upload=ctx.cfg.labelMiniApp && /^[a-zA-Z0-9_]+$/.test(name||"")
-    ? [{text:"📷 Камера",url:`https://t.me/${name}?startapp=label_${sessionId}_camera`},
-       {text:"🖼 Загрузить",url:`https://t.me/${name}?startapp=label_${sessionId}_gallery`}]
+    ? [{text:"📷 Проверить маркировку",url:`https://t.me/${name}?startapp=label_${sessionId}_camera`}]
     : [{text:"ℹ️ Как отправить фото",callback_data:`lu:${sessionId}`}];
   return {inline_keyboard:[upload,[{text:"✅ Завершить",callback_data:`cl:${run}:lf:${index}`}]]};
 }
@@ -261,9 +260,21 @@ export function standaloneLabelZones() {
   }
   return [...unique.values()];
 }
+export const standaloneLabelZone = key => standaloneLabelZones().find(choice=>choice.zone.key===key)||null;
 export async function handleStandaloneLabelTrigger(ctx,msg) {
   if(!isStandaloneLabelTrigger(msg.text)) return false;
   if(!ctx.ai&&!ctx.cfg.geminiKey) {await ctx.tg.reply(msg,"Проверка фото временно недоступна.");return true;}
+  if(ctx.cfg.labelMiniApp&&/^[a-zA-Z0-9_]+$/.test(ctx.cfg.botUsername||"")){
+    const chat=msg.chat.id,thread=threadOf(msg),now=nowIso();
+    const result=await ctx.db.run(`INSERT OR IGNORE INTO checklist_runs(template_id,chat_id,thread_id,kind,title,local_date,items,status,message_id,created_at,due_at,reminded)
+      VALUES(0,?,?,'label_standalone','Проверка маркировки',?,?,'open',?,?,?,1)`,
+      chat,thread,`label:${chat}:${msg.message_id}`,JSON.stringify([{text:"Проверка маркировки"}]),msg.message_id,now,now);
+    if(!result.changes)return true;
+    const run=await ctx.db.getChecklistRun(result.lastId);
+    await startLabelSession(ctx,run,0,{text:"Проверка маркировки"},{from:msg.from,message:msg});
+    if(!(await activeLabelSession(ctx,run.id,0)))await ctx.db.cancelChecklistRun(run.id);
+    return true;
+  }
   const rows=standaloneLabelZones().map(({zone})=>[{text:zone.name,callback_data:`lz:${msg.from.id}:${zone.key}`}]);
   await ctx.tg.send(msg.chat.id,"🏷 <b>Проверка маркировки</b>\nВыберите зону.",{thread:threadOf(msg),replyTo:msg.message_id,markup:{inline_keyboard:rows},silent:true});
   return true;
@@ -272,7 +283,7 @@ export async function onStandaloneLabelZone(ctx,call) {
   const [,owner,key]=call.data.split(":");
   if(String(call.from.id)!==owner) {await ctx.tg.answer(call.id,"Выберите зону в своей проверке.",true);return;}
   if(ctx.cfg.groupId && call.message.chat.id!==ctx.cfg.groupId) {await ctx.tg.answer(call.id,"Группа не подключена.",true);return;}
-  const choice=standaloneLabelZones().find(x=>x.zone.key===key);
+  const choice=standaloneLabelZone(key);
   if(!choice) {await ctx.tg.answer(call.id,"Зона не найдена.",true);return;}
   if(!ctx.ai&&!ctx.cfg.geminiKey) {await ctx.tg.answer(call.id,"Проверка фото временно недоступна.",true);return;}
   const chat=call.message.chat.id, thread=threadOf(call.message), now=nowIso();
@@ -294,22 +305,22 @@ export function activeLabelSession(ctx,runId,index) {
 
 export async function startLabelSession(ctx,run,index,item,call) {
   if (await activeLabelSession(ctx,run.id,index)) {
-    await ctx.tg.answer(call.id,"Проверка уже запущена. Используйте её сообщение.",true);return;
+    if(call.id)await ctx.tg.answer(call.id,"Проверка уже запущена. Используйте её сообщение.",true);return;
   }
   if (!ctx.ai && !ctx.cfg.geminiKey) {
-    await ctx.tg.answer(call.id,"Проверка маркировки не настроена. Проверьте маркировки вручную.",true);return;
+    if(call.id)await ctx.tg.answer(call.id,"Проверка маркировки не настроена. Проверьте маркировки вручную.",true);return;
   }
   const created=await ctx.db.run("INSERT OR IGNORE INTO label_sessions(run_id,item_index,chat_id,thread_id,user_id,user_name,created_at) VALUES(?,?,?,?,?,?,?)",run.id,index,run.chat_id,run.thread_id,call.from.id,fullName(call.from),nowIso());
-  if (!created.changes) {await ctx.tg.answer(call.id,"Проверка уже запущена.",true);return;}
+  if (!created.changes) {if(call.id)await ctx.tg.answer(call.id,"Проверка уже запущена.",true);return;}
   const sent=await ctx.tg.send(run.chat_id,
-    `🏷 <b>${esc(labelZone(item).name)}</b>\nСнимайте или загружайте несколько маркировок подряд. Когда закончите, нажмите «Завершить».`,
+    `🏷 <b>${esc(run.kind==="label_standalone"&&labelZone(item).key==="unknown"?"Проверка маркировки":labelZone(item).name)}</b>\nСнимайте или загружайте несколько маркировок подряд. Когда закончите, нажмите «Завершить».`,
     {thread:run.thread_id,replyTo:run.message_id,markup:sessionButtons(ctx,run.id,index,created.lastId),silent:true});
   if (!sent) {
     await ctx.db.run("UPDATE label_sessions SET status='cancelled' WHERE id=?",created.lastId);
-    await ctx.tg.answer(call.id,"Не удалось открыть проверку.",true);return;
+    if(call.id)await ctx.tg.answer(call.id,"Не удалось открыть проверку.",true);return;
   }
   await ctx.db.run("UPDATE label_sessions SET prompt_id=? WHERE id=?",sent.message_id,created.lastId);
-  await ctx.tg.answer(call.id);
+  if(call.id)await ctx.tg.answer(call.id);
 }
 
 export async function cancelLabelSession(ctx,run,index,call) {
@@ -360,10 +371,10 @@ export async function handleLabelPhoto(ctx,msg) {
   if(!(await enqueueLabelPhoto(ctx,session,msg))) await ctx.tg.reply(msg,"Фото не принято: проверка закрыта или лимит 30 фото.");
   return true;
 }
-export async function enqueueLabelPhoto(ctx,session,msg,fileId=null,source="telegram",imageBytes=null,preRead=null) {
+export async function enqueueLabelPhoto(ctx,session,msg,fileId=null,source="telegram",imageBytes=null,preRead=null,zoneKey=null) {
   const imageFileId=fileId??msg.photo?.at(-1)?.file_id??msg.document?.file_id;
   if(!imageFileId&&!(String(source).startsWith("mini_")&&msg.message_id<0&&imageBytes))return false;
-  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at,source) SELECT id,?,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=? AND status!='discarded')<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),source,session.id,session.id);
+  const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at,source,zone_key) SELECT id,?,?,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=? AND status!='discarded')<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),source,zoneKey,session.id,session.id);
   if(inserted.changes) {
     if(ctx.deferLabelJob) ctx.deferLabelJob(processLabelJobs(ctx,inserted.lastId,imageBytes,preRead));
     return true;
@@ -570,7 +581,7 @@ export async function processLabelJobs(ctx,photoId=null,imageBytes=null,preRead=
     const claim=await ctx.db.run("UPDATE label_photos SET status='processing',lease_until=? WHERE id=? AND (status='pending' OR (status='processing' AND lease_until<=?))",lease,job.id,nowIso());
     if(!claim.changes) return;
     let items;
-    const zone=labelZone(JSON.parse(job.run_items)[job.item_index]);
+    const zone=standaloneLabelZone(job.zone_key)?.zone||labelZone(JSON.parse(job.run_items)[job.item_index]);
     const hours=await labelHours(ctx,job.chat_id);
     const observed=Date.parse(job.submitted_at)||Date.now();
     try {
@@ -591,7 +602,7 @@ export async function processLabelJobs(ctx,photoId=null,imageBytes=null,preRead=
       return withDuplicateConcern(result,repeated[i]);
     });
     const summaryItems=classified.map(r=>({name:r.name,expires:r.expires,issue:r.issue||"",verdict:labelDisplayLines(r,tz,checkedAt)[0]}));
-    const summary={status:summaryItems.some(r=>r.verdict==="НЕ ПРОХОДИТ")?"bad":summaryItems.some(r=>r.verdict==="ПРОВЕРИТЬ")?"review":"ok",items:summaryItems};
+    const summary={status:summaryItems.some(r=>r.verdict==="НЕ ПРОХОДИТ")?"bad":summaryItems.some(r=>r.verdict==="ПРОВЕРИТЬ")?"review":"ok",zone:zone.name,items:summaryItems};
     const saved=await ctx.db.run("UPDATE label_photos SET status='done',result=?,result_summary=?,lease_until=NULL WHERE id=? AND status='processing' AND lease_until=?",JSON.stringify(normalized),JSON.stringify(summary),job.id,lease);
     const session=await ctx.db.one("SELECT status,prompt_id FROM label_sessions WHERE id=?",job.session_id);
     if(!saved.changes || session?.status!=="active") return;
@@ -646,13 +657,17 @@ export async function finishLabelSession(ctx,run,index,item,call) {
     const now=Date.now(), tz=labelTimezone(ctx);
     const zoneInfo=labelZone(item);
     const hours=await labelHours(ctx,run.chat_id);
-    const results=photos.flatMap(p=>JSON.parse(p.result).map(i=>withDuplicateConcern(evaluateLabel(i,tz,now,zoneInfo,Date.parse(p.submitted_at)||now,hours,ctx.cfg.labelRemindMinutes),i.duplicateStart===true)));
+    const results=photos.flatMap(p=>{
+      const photoZone=standaloneLabelZone(p.zone_key)?.zone||zoneInfo;
+      return JSON.parse(p.result).map(i=>({...withDuplicateConcern(evaluateLabel(i,tz,now,photoZone,Date.parse(p.submitted_at)||now,hours,ctx.cfg.labelRemindMinutes),i.duplicateStart===true),scanZone:photoZone.name}));
+    });
     const decisions=results.map(r=>({result:r,verdict:labelDisplayLines(r,tz,now)[0]}));
     const passed=decisions.filter(x=>x.verdict==="ПРОХОДИТ").map(x=>x.result);
     const critical=decisions.filter(x=>x.verdict==="НЕ ПРОХОДИТ").map(x=>x.result);
     const review=decisions.filter(x=>x.verdict==="ПРОВЕРИТЬ").map(x=>x.result);
     const soon=results.filter(r=>r.alarm);
-    const zone=short(zoneInfo.name,100);
+    const zoneNames=[...new Set(results.map(r=>r.scanZone))];
+    const zone=short(zoneNames.length>1?`${zoneNames.length} зоны`:zoneNames[0]||zoneInfo.name,100);
     const thawNotices=results.filter(r=>r.thawNotice);
     const status=critical.length||review.length?"fail":"ok";
     const note=`Маркировка: ${zone} · ✅ ${passed.length} · 🔴 ${critical.length} · 🟠 ${review.length}`;
@@ -663,16 +678,16 @@ export async function finishLabelSession(ctx,run,index,item,call) {
        user_name=excluded.user_name,checked_at=excluded.checked_at,result=excluded.result,note=excluded.note,photo_file_id=excluded.photo_file_id`)
       .bind(run.id,index,call.from.id,fullName(call.from),nowIso(),status,note,photos.find(photo=>photo.file_id)?.file_id||null)];
     if(soon.length) {
-      const alarms=soon.map(r=>({product:r.name,expires:r.expires,remind:r.alarm.remind,night:r.alarm.night?1:0,reopen:r.alarm.reopen,close:r.alarm.close}));
+      const alarms=soon.map(r=>({product:r.name,zone:r.scanZone,expires:r.expires,remind:r.alarm.remind,night:r.alarm.night?1:0,reopen:r.alarm.reopen,close:r.alarm.close}));
       stmts.push(d1.prepare(`INSERT OR IGNORE INTO label_alarms(run_id,item_index,chat_id,thread_id,product,zone,expires_at,remind_at,night_risk,reopen_at,close_at)
-        SELECT ?,?,?,?,json_extract(value,'$.product'),?,json_extract(value,'$.expires'),json_extract(value,'$.remind'),json_extract(value,'$.night'),json_extract(value,'$.reopen'),json_extract(value,'$.close') FROM json_each(?)`)
-        .bind(run.id,index,run.chat_id,run.thread_id,zone,JSON.stringify(alarms)));
+        SELECT ?,?,?,?,json_extract(value,'$.product'),json_extract(value,'$.zone'),json_extract(value,'$.expires'),json_extract(value,'$.remind'),json_extract(value,'$.night'),json_extract(value,'$.reopen'),json_extract(value,'$.close') FROM json_each(?)`)
+        .bind(run.id,index,run.chat_id,run.thread_id,JSON.stringify(alarms)));
     }
     if(thawNotices.length){
-      const notices=thawNotices.map(r=>({product:r.name,ready:r.thawNotice.readyAt,expires:r.thawNotice.expiresAt}));
+      const notices=thawNotices.map(r=>({product:r.name,zone:r.scanZone,ready:r.thawNotice.readyAt,expires:r.thawNotice.expiresAt}));
       stmts.push(d1.prepare(`INSERT OR IGNORE INTO label_thaw_alarms(chat_id,thread_id,product,zone,ready_at,expires_at)
-        SELECT ?,?,json_extract(value,'$.product'),?,json_extract(value,'$.ready'),json_extract(value,'$.expires') FROM json_each(?)`)
-        .bind(run.chat_id,run.thread_id,zone,JSON.stringify(notices)));
+        SELECT ?,?,json_extract(value,'$.product'),json_extract(value,'$.zone'),json_extract(value,'$.ready'),json_extract(value,'$.expires') FROM json_each(?)`)
+        .bind(run.chat_id,run.thread_id,JSON.stringify(notices)));
     }
     stmts.push(d1.prepare("UPDATE label_sessions SET status='done' WHERE id=? AND status='finalizing'").bind(session.id));
     if(run.kind==="label_standalone") stmts.push(d1.prepare("UPDATE checklist_runs SET status='done', completed_at=?,completed_by_id=?,completed_by_name=? WHERE id=? AND status='open'").bind(nowIso(),call.from.id,fullName(call.from),run.id));

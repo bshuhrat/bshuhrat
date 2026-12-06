@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {handleLabelPhoto, retakeLabelSession, duplicateLabelStarts, processLabelJobs} from "../src/labels.js";
-import {handleLabelUpload, handleLabelUploadStatus, handleLabelUploadUndo, labelUploadPage} from "../src/label-upload.js";
+import {handleLabelUpload, handleLabelUploadStatus, handleLabelUploadUndo, handleLabelUploadZone, labelUploadPage} from "../src/label-upload.js";
 
 const session={id:7,user_id:12,chat_id:-100,thread_id:88,status:"active",prompt_id:201};
 const message=extra=>({message_id:301,date:0,chat:{id:-100},from:{id:12},message_thread_id:88,
@@ -50,7 +50,7 @@ test("пересъёмка сразу открывает новую провер
  assert.equal(sends[0][2].silent,true);
  assert.equal(sends[0][2].markup.inline_keyboard.length,2);
  assert.deepEqual(sends[0][2].markup.inline_keyboard[0].map(button=>button.url),
-  ["https://t.me/MyBot?startapp=label_8_camera","https://t.me/MyBot?startapp=label_8_gallery"]);
+  ["https://t.me/MyBot?startapp=label_8_camera"]);
 });
 
 test("мини-приложение показывает зону и число отправленных фото",async()=>{
@@ -76,7 +76,7 @@ test("мини-приложение показывает зону и число 
  const response=await handleLabelUploadStatus(ctx,new Request("https://bot.example/label-upload/status",{
   method:"POST",body:JSON.stringify({initData})}),token);
  assert.equal(response.status,200);
- assert.deepEqual(await response.json(),{ok:true,zone:"Линия начинения",count:2,limit:30,mode:"camera",latest:{id:4,status:"done",result:{status:"ok",items:[{name:"Маффин",verdict:"ПРОХОДИТ"}]}}});
+ assert.deepEqual(await response.json(),{ok:true,zone:"Линия начинения",zones:[],recentZoneKeys:[],selectedZoneKey:"topping",count:2,limit:30,mode:"camera",latest:{id:4,status:"done",result:{status:"ok",items:[{name:"Маффин",verdict:"ПРОХОДИТ"}]}}});
  const galleryFields={...fields,start_param:"label_7_gallery"};
  const galleryCheck=Object.entries(galleryFields).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>key+"="+value).join("\n");
  const galleryHash=[...await sign(secret,galleryCheck)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
@@ -94,7 +94,7 @@ test("мини-приложение показывает зону и число 
  assert.equal(telegramCalls,0);
  assert.equal(ctx.cfg.labelMiniApp,true);
  const html=await labelUploadPage().text();
- assert.match(html,/Снять маркировку/);assert.match(html,/Выбрать фото из альбома/);
+ assert.match(html,/Снять маркировку/);assert.match(html,/Загрузить из альбома/);
  assert.match(html,/Наклейка целиком внутри рамки/);
  assert.match(html,/getUserMedia/);assert.match(html,/gallery\.showPicker/);
  assert.match(html,/Проверяю фото/);
@@ -108,6 +108,52 @@ test("совпадение начальной даты у того же прод
  assert.deepEqual(duplicateLabelStarts([row,{...row}]),[false,true]);
  assert.deepEqual(duplicateLabelStarts([row],[ [ {...row,name:"Другой продукт"} ] ]),[false]);
  assert.deepEqual(duplicateLabelStarts([{...row,dateRowsAgreed:false}],[[row]]),[false]);
+});
+test("выбранная зона сохраняется для каждого снимка и восстанавливается в камере",async()=>{
+ const token="test-token",fields={auth_date:String(Math.floor(Date.now()/1000)),start_param:"label_7_camera",user:JSON.stringify({id:12})};
+ const sign=async(key,value)=>{const k=await crypto.subtle.importKey("raw",key,{name:"HMAC",hash:"SHA-256"},false,["sign"]);return new Uint8Array(await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(value)));};
+ const secret=await sign(new TextEncoder().encode("WebAppData"),token);
+ const check=Object.entries(fields).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>key+"="+value).join("\n");
+ const hash=[...await sign(secret,check)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
+ const initData=new URLSearchParams({...fields,hash}).toString(),preferences=new Map(),inserts=[],jobs=[];
+ const ctx={cfg:{labelMiniApp:true,groupId:-100,aiModels:["first","second"]},db:{
+  one:async sql=>sql.includes("COUNT(*)")?{n:0}:sql.includes("SELECT id,status,result_summary")?null:{...session,created_at:new Date().toISOString(),items:JSON.stringify([{text:"Проверка маркировки"}]),item_index:0,run_kind:"label_standalone"},
+  getSetting:async key=>preferences.get(key),setSetting:async(key,value)=>preferences.set(key,value),
+  run:async(_,...args)=>{inserts.push(args);return {changes:1,lastId:8};},all:async()=>[],
+ },ai:{run:async()=>JSON.stringify({items:[]})},deferLabelJob:job=>jobs.push(job),tg:{safe:async()=>{throw Error("Зелёный снимок не отправляется до проверки");}}};
+ const post=(path,body)=>new Request("https://bot.example"+path,{method:"POST",body:JSON.stringify(body)});
+ const first=await (await handleLabelUploadStatus(ctx,post("/label-upload/status",{initData}),token)).json();
+ assert.equal(first.selectedZoneKey,null);
+ assert.equal(first.zones.length,8);
+ assert.equal((await handleLabelUploadZone(ctx,post("/label-upload/zone",{initData,zoneKey:"missing"}),token)).status,400);
+ const chosen=await (await handleLabelUploadZone(ctx,post("/label-upload/zone",{initData,zoneKey:"dough"}),token)).json();
+ assert.deepEqual(chosen.recentZoneKeys,["dough"]);
+ const restored=await (await handleLabelUploadStatus(ctx,post("/label-upload/status",{initData}),token)).json();
+ assert.equal(restored.selectedZoneKey,"dough");
+ const form=new FormData();form.append("initData",initData);form.append("zoneKey","dough");form.append("photo",new File([new Uint8Array([0xff,0xd8,0xff])],"label.jpg",{type:"image/jpeg"}));
+ assert.equal((await handleLabelUpload(ctx,new Request("https://bot.example/label-upload",{method:"POST",body:form}),token)).status,200);
+ await Promise.all(jobs);
+ assert.ok(inserts.some(args=>args[4]==="dough"));
+});
+
+test("каждый снимок проверяется по правилам выбранной для него зоны",async()=>{
+ const image={name:"Сироп",state:"ok",dateRows:["06.12.26, 09:00","07.12.26, 09:00"],unlabeledDates:true,dateRowsAgreed:true,expiryRowAgreed:true,temperature:"+2 +27",temperatureAgreed:true,productMatch:"unknown",observedZone:"unknown"};
+ async function scan(zoneKey){
+  let summary;
+  const job={id:9,session_id:7,chat_id:-100,thread_id:88,item_index:0,run_items:JSON.stringify([{text:"Проверка маркировки"}]),zone_key:zoneKey,source:"mini_camera",message_id:-200,file_id:"",submitted_at:new Date().toISOString()};
+  const ctx={cfg:{labelTimezone:"Europe/Moscow",labelHours:"24/7"},db:{
+   all:async sql=>sql.includes("WHERE s.status='active'")?[job]:[],
+   one:async()=>({status:"cancelled",prompt_id:201}),
+   getSetting:async()=>null,
+   run:async(sql,...args)=>{if(sql.includes("SET status='done'"))summary=JSON.parse(args[1]);return {changes:1};},
+  }};
+  await processLabelJobs(ctx,9,new Uint8Array([0xff,0xd8,0xff]),Promise.resolve([image]));
+  return summary;
+ }
+ const cash=await scan("cash_back"),display=await scan("display");
+ assert.equal(cash.zone,"Задняя линия кассы");
+ assert.equal(display.zone,"Витрина и десертница");
+ assert.equal(display.status,"bad","+2…+27 °C не подходит витрине +2…+6 °C");
 });
 
 test("камера не отправляет зелёную маркировку в Telegram, а сомнительную отправляет с фото",async()=>{

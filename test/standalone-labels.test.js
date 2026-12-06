@@ -21,3 +21,20 @@ test("меню самостоятельной проверки привязан�
  await onStandaloneLabelZone({cfg:{},tg:{answer:async()=>{answered=true;}}},{data:"lz:123:topping",from:{id:999},id:"c"});
  assert.equal(answered,true);
 });
+test("с Mini App самостоятельная проверка сразу открывает одну кнопку камеры",async()=>{
+ let active=false,runArgs,sent;
+ const ctx={ai:{},cfg:{labelMiniApp:true,botUsername:"MyBot"},db:{
+  run:async(sql,...args)=>{
+   if(sql.includes("INSERT OR IGNORE INTO checklist_runs")){runArgs=args;return {changes:1,lastId:11};}
+   if(sql.includes("INSERT OR IGNORE INTO label_sessions")){active=true;return {changes:1,lastId:22};}
+   return {changes:1};
+  },getChecklistRun:async()=>({id:11,kind:"label_standalone",chat_id:-100,thread_id:8,message_id:7}),
+  one:async()=>active?{id:22}:null,
+  cancelChecklistRun:async()=>{throw Error("Сессия должна остаться открытой");},
+ },tg:{send:async(...args)=>{sent=args;return {message_id:201};},answer:async()=>{throw Error("Для сообщения нет callback id");}}};
+ const msg={text:"Проверка маркировки",from:{id:123,first_name:"Ali"},chat:{id:-100},message_id:7,message_thread_id:8};
+ assert.equal(await handleStandaloneLabelTrigger(ctx,msg),true);
+ assert.equal(JSON.parse(runArgs[3])[0].text,"Проверка маркировки");
+ assert.equal(sent[2].markup.inline_keyboard[0].length,1);
+ assert.match(sent[2].markup.inline_keyboard[0][0].url,/label_22_camera$/);
+});

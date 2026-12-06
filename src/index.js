@@ -6,7 +6,7 @@ import { DEFAULT_AI_MODELS } from "./reports.js";
 import { runScheduled } from "./scheduler.js";
 import { Telegram } from "./telegram.js";
 import { parseTopicLink } from "./utils.js";
-import { labelUploadPage, handleLabelUpload, handleLabelUploadStatus, handleLabelUploadUndo } from "./label-upload.js";
+import { labelUploadPage, handleLabelUpload, handleLabelUploadStatus, handleLabelUploadUndo, handleLabelUploadZone } from "./label-upload.js";
 
 let botUsername = null;
 
@@ -214,6 +214,8 @@ export default {
     if(url.pathname==="/label-upload" && request.method==="GET") return labelUploadPage();
     if(url.pathname==="/label-upload/status" && request.method==="POST")
       return handleLabelUploadStatus(await makeContext(env),request,tokenOf(env));
+    if(url.pathname==="/label-upload/zone" && request.method==="POST")
+      return handleLabelUploadZone(await makeContext(env),request,tokenOf(env));
     if(url.pathname==="/label-upload/undo" && request.method==="POST")
       return handleLabelUploadUndo(await makeContext(env),request,tokenOf(env));
     if(url.pathname==="/label-upload" && request.method==="POST") {

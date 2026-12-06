@@ -1,4 +1,4 @@
-import { enqueueLabelPhoto, labelZone, readUploadedLabelImage, undoLastLabelPhoto } from "./labels.js";
+import { enqueueLabelPhoto, labelZone, readUploadedLabelImage, standaloneLabelZone, standaloneLabelZones, undoLastLabelPhoto } from "./labels.js";
 
 const enc=new TextEncoder();
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json","cache-control":"no-store"}});
@@ -29,9 +29,18 @@ export async function validateLabelInitData(raw,token,now=Date.now()) {
 async function activeUploadSession(ctx,raw,token){
  const auth=await validateLabelInitData(raw,token);
  if(!auth)return null;
- const s=await ctx.db.one("SELECT s.*,r.items FROM label_sessions s JOIN checklist_runs r ON r.id=s.run_id WHERE s.id=? AND s.user_id=? AND s.status='active' AND r.status='open'",auth.sessionId,auth.userId);
+ const s=await ctx.db.one("SELECT s.*,r.items,r.kind AS run_kind FROM label_sessions s JOIN checklist_runs r ON r.id=s.run_id WHERE s.id=? AND s.user_id=? AND s.status='active' AND r.status='open'",auth.sessionId,auth.userId);
  if(!s||!s.prompt_id||Date.now()-Date.parse(s.created_at)>8*3600000||(ctx.cfg.groupId&&s.chat_id!==ctx.cfg.groupId))return null;
  return {...s,uploadMode:auth.mode};
+}
+function allowsZoneChange(s) {
+ return s.run_kind==="label_standalone"&&labelZone(JSON.parse(s.items)[s.item_index]).key==="unknown";
+}
+async function recentZones(ctx,userId) {
+ try{
+  const keys=JSON.parse(await ctx.db.getSetting("label_recent_zones:"+userId)||"[]");
+  return Array.isArray(keys)?[...new Set(keys.filter(key=>standaloneLabelZone(key)))].slice(0,3):[];
+ }catch{return [];}
 }
 export async function handleLabelUploadStatus(ctx,req,token){
  if(!ctx.cfg.labelMiniApp)return json({error:"Загрузка не подключена."},403);
@@ -40,9 +49,24 @@ export async function handleLabelUploadStatus(ctx,req,token){
  if(!s)return json({error:"Проверка закрыта. Откройте новую кнопку в Telegram."},403);
  const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",s.id);
  const latest=await ctx.db.one("SELECT id,status,result_summary FROM label_photos WHERE session_id=? AND status!='discarded' ORDER BY id DESC LIMIT 1",s.id);
- const item=JSON.parse(s.items)[s.item_index];
+ const item=JSON.parse(s.items)[s.item_index],editable=allowsZoneChange(s);
+ const zones=editable?standaloneLabelZones().map(({zone})=>({key:zone.key,name:zone.name})):[];
+ const recentZoneKeys=editable?await recentZones(ctx,s.user_id):[];
+ const selectedZoneKey=editable?recentZoneKeys[0]||null:labelZone(item).key;
+ const selected=standaloneLabelZone(selectedZoneKey)?.zone;
  let result=null;try{result=JSON.parse(latest?.result_summary||"null");}catch{}
- return json({ok:true,zone:labelZone(item).name,count:count.n,limit:30,mode:s.uploadMode,latest:latest?{id:latest.id,status:latest.status,result}:null});
+ return json({ok:true,zone:selected?.name||(!editable?labelZone(item).name:"Выберите зону"),zones,recentZoneKeys,selectedZoneKey,count:count.n,limit:30,mode:s.uploadMode,latest:latest?{id:latest.id,status:latest.status,result}:null});
+}
+export async function handleLabelUploadZone(ctx,req,token){
+ if(!ctx.cfg.labelMiniApp)return json({error:"Проверка не подключена."},403);
+ let body;try{body=await req.json();}catch{return json({error:"Выберите зону."},400);}
+ const s=await activeUploadSession(ctx,String(body?.initData||""),token);
+ if(!s||!allowsZoneChange(s))return json({error:"Зону этой проверки менять нельзя."},403);
+ const choice=standaloneLabelZone(body?.zoneKey);
+ if(!choice)return json({error:"Зона не найдена."},400);
+ const recent=[choice.zone.key,...(await recentZones(ctx,s.user_id)).filter(key=>key!==choice.zone.key)].slice(0,3);
+ await ctx.db.setSetting("label_recent_zones:"+s.user_id,JSON.stringify(recent));
+ return json({ok:true,zone:choice.zone.name,selectedZoneKey:choice.zone.key,recentZoneKeys:recent});
 }
 export async function handleLabelUpload(ctx,req,token){
  if(!ctx.cfg.labelMiniApp)return json({error:"Загрузка не подключена."},403);
@@ -57,13 +81,17 @@ export async function handleLabelUpload(ctx,req,token){
  if(n.n>=30)return json({error:"Лимит 30 фото."},409);
  // The Mini App sends the image directly to OCR. Telegram receives the photo
  // only if the resulting label needs attention.
+ const fixed=labelZone(JSON.parse(s.items)[s.item_index]);
+ const editable=allowsZoneChange(s);
+ const zoneKey=editable?String(data.get("zoneKey")||""):fixed.key;
+ const zone=editable?standaloneLabelZone(zoneKey)?.zone:fixed;
+ if(!zone)return json({error:"Сначала выберите зону для маркировки."},400);
  const imageBytes=new Uint8Array(await file.arrayBuffer());
- const zone=labelZone(JSON.parse(s.items)[s.item_index]);
  const preRead=ctx.deferLabelJob?
   readUploadedLabelImage(ctx,zone,imageBytes,s.uploadMode==="camera").catch(error=>{console.warn("Label OCR:",String(error));return null;}):null;
  const random=crypto.getRandomValues(new Uint16Array(1))[0]&4095;
  const msg={message_id:-(Date.now()*4096+random),date:Math.floor(Date.now()/1000)};
- if(!(await enqueueLabelPhoto(ctx,s,msg,"",s.uploadMode==="camera"?"mini_camera":"mini_gallery",imageBytes,preRead)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
+ if(!(await enqueueLabelPhoto(ctx,s,msg,"",s.uploadMode==="camera"?"mini_camera":"mini_gallery",imageBytes,preRead,zone.key)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
  return json({ok:true,count:n.n+1});
 }
 export async function handleLabelUploadUndo(ctx,req,token){
@@ -89,25 +117,50 @@ export function labelUploadPage(){
  #scanBadge.ok{background:#087d3c}#scanBadge.bad{background:#af1728}#scanBadge.review{background:#9e6100}
  #guide span{position:absolute;top:-37px;left:0;right:0;text-align:center;color:#fff;font-size:15px;text-shadow:0 1px 3px #000}
  .row{display:flex;gap:10px}.row button{flex:1}.hint{font-size:14px;opacity:.8}
- </style></head><body><h1>Фото маркировки</h1><p id="zone">Открываю проверку…</p>
+ </style></head><body><h1>Фото маркировки</h1><button id="zone" class="secondary" disabled>Открываю проверку…</button>
+ <section id="zonePicker" hidden><p>Выберите зону для следующих фото:</p><div id="recentZones"></div><button id="allZoneToggle" class="secondary" hidden>Все зоны</button><div id="allZones" hidden></div></section>
  <section id="cameraPane" hidden><div id="cameraView"><video id="preview" autoplay playsinline muted></video><img id="shot" alt="Снятая маркировка" hidden><div id="guide"><span>Наклейка целиком внутри рамки</span></div><div id="scanBadge">Наведите камеру на маркировку</div></div>
  <button id="shutter" disabled>📷 Снять маркировку</button><div class="row"><button id="retry" class="secondary" hidden>↩️ Переснять</button><button id="send" hidden>Отправить фото</button></div><button id="rescan" class="secondary" hidden>↩️ Переснять маркировку</button>
  <label id="nativeCamera" class="action secondary" hidden>Обычная камера телефона<input id="camera" type="file" accept="image/*" capture="environment" disabled></label>
  <p class="hint">Для двух наклеек на одной ёмкости поместите обе в рамку.</p></section>
- <section id="galleryPane" hidden><p>Выберите фото этикетки. Можно выбрать несколько снимков сразу.</p><label class="action">🖼 Выбрать фото из альбома<input id="gallery" type="file" accept="image/*" multiple disabled></label></section>
+ <section id="galleryPane" hidden><p>Выберите фото этикетки. Можно выбрать несколько снимков сразу.</p></section><label class="action secondary">🖼 Загрузить из альбома<input id="gallery" type="file" accept="image/*" multiple disabled></label>
  <p id="status" role="status" aria-live="polite">Проверяю доступ…</p><button id="undo" class="secondary" disabled>↩️ Удалить последнее фото</button><button id="close" class="secondary">Вернуться в чат</button><script>
  const app=window.Telegram?.WebApp;app?.ready();app?.expand?.();
  const byId=id=>document.getElementById(id);
- const status=byId("status"),zone=byId("zone"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),rescan=byId("rescan"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
- let ready=false,cameraMode=false,count=0,limit=30,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,lastScanAt=0,latestSeen=0;
+ const status=byId("status"),zone=byId("zone"),zonePicker=byId("zonePicker"),recentZoneButtons=byId("recentZones"),allZoneButtons=byId("allZones"),allZoneToggle=byId("allZoneToggle"),camera=byId("camera"),gallery=byId("gallery"),inputs=[camera,gallery],close=byId("close"),undo=byId("undo"),rescan=byId("rescan"),preview=byId("preview"),shot=byId("shot"),guide=byId("guide"),shutter=byId("shutter"),retry=byId("retry"),send=byId("send"),scanBadge=byId("scanBadge");
+ let ready=false,cameraMode=false,count=0,limit=30,zones=[],recentZoneKeys=[],selectedZoneKey=null,fixedZoneName="",zoneBusy=false,stream=null,captured=null,shotUrl=null,scanTimer=null,scanBusy=false,lastFrame=null,stableFrame=null,needNewFrame=false,lastScanAt=0,latestSeen=0;
  function show(message,error=false){status.textContent=message;status.classList.toggle("error",error);}
  function markScan(kind,message){guide.classList.remove("ok","bad","review");scanBadge.classList.remove("ok","bad","review");if(kind){guide.classList.add(kind);scanBadge.classList.add(kind);}scanBadge.textContent=message;}
+ function zoneName(key){return zones.find(item=>item.key===key)?.name||fixedZoneName||"Выберите зону";}
+ function renderZones(){
+  zone.textContent=(selectedZoneKey?zoneName(selectedZoneKey):"Выберите зону")+(zones.length?" ▾":"");zone.disabled=!zones.length||scanBusy||zoneBusy;
+  recentZoneButtons.replaceChildren();allZoneButtons.replaceChildren();
+  const add=(target,item)=>{const button=document.createElement("button");button.className="secondary";button.textContent=item.name;button.onclick=()=>chooseZone(item.key);target.append(button);};
+  for(const key of recentZoneKeys){const item=zones.find(zone=>zone.key===key);if(item)add(recentZoneButtons,item);}
+  for(const item of zones)if(!recentZoneKeys.includes(item.key))add(allZoneButtons,item);
+  allZoneToggle.hidden=!recentZoneKeys.length||allZoneButtons.children.length===0;
+  allZoneButtons.hidden=!!recentZoneKeys.length;
+  allZoneToggle.textContent="Все зоны";
+ }
+ async function chooseZone(key){
+  if(scanBusy||zoneBusy||!zones.some(item=>item.key===key))return;
+  zoneBusy=true;zone.disabled=true;
+  try{
+   const r=await fetch("/label-upload/zone",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData,zoneKey:key})});
+   const data=await r.json();if(!r.ok||!data.ok)throw Error(data.error||"Не удалось выбрать зону.");
+   needNewFrame=!!lastFrame;stableFrame=null;selectedZoneKey=data.selectedZoneKey;recentZoneKeys=data.recentZoneKeys;
+   zonePicker.hidden=true;markScan(null,"Наведите камеру на маркировку");show("Зона: "+data.zone+". Наведите камеру на следующую этикетку.");
+  }catch(error){show(String(error.message),true);}
+  finally{zoneBusy=false;renderZones();allow(true);}
+ }
+ zone.onclick=()=>{if(!zones.length||scanBusy||zoneBusy)return;zonePicker.hidden=!zonePicker.hidden;};
+ allZoneToggle.onclick=()=>{allZoneButtons.hidden=!allZoneButtons.hidden;allZoneToggle.textContent=allZoneButtons.hidden?"Все зоны":"Скрыть остальные";};
  function showResult(latest){
   if(!latest?.result)return false;
   const result=latest.result,kind=result.status;
   const label=kind==="ok"?"🟢 Маркировка в норме":kind==="bad"?"🔴 Маркировка не в норме":"🟠 Маркировка под вопросом";
   const names=(result.items||[]).map(x=>x.name).filter(Boolean).join(", ");
-  markScan(kind,label);show(label+(names?" — "+names:"")+(kind==="review"?". Поднесите этикетку ближе: камера проверит новый кадр сама. Фото и причина отправляются в группу. «Переснять» заменит прежний снимок.":kind==="bad"?". Фото и причина отправляются в группу.":""));
+  markScan(kind,label);show(label+(names?" — "+names:"")+(result.zone?" · "+result.zone:"")+(kind==="review"?". Поднесите этикетку ближе: камера проверит новый кадр сама. Фото и причина отправляются в группу. «Переснять» заменит прежний снимок.":kind==="bad"?". Фото и причина отправляются в группу.":""));
   rescan.hidden=!cameraMode||kind!=="review";
   latestSeen=latest.id;return true;
  }
@@ -126,24 +179,27 @@ export function labelUploadPage(){
   latestSeen=latest?.id||0;rescan.hidden=!cameraMode||!latestSeen;
   markScan("review","🟠 Обработка продолжается");show("Ответ задержался. Можно переснять маркировку крупнее.");
  }
- function allow(enabled){inputs.forEach(input=>input.disabled=!enabled||count>=limit);shutter.disabled=!enabled||!stream||count>=limit;undo.disabled=!enabled||count<1;}
+ function allow(enabled){inputs.forEach(input=>input.disabled=!enabled||zoneBusy||!selectedZoneKey||count>=limit);shutter.disabled=!enabled||zoneBusy||!selectedZoneKey||!stream||count>=limit;undo.disabled=!enabled||count<1;zone.disabled=!enabled||zoneBusy||!zones.length;}
  async function openSession(){
   if(!app?.initData){show("Откройте камеру кнопкой в Telegram.",true);return;}
   try{
    const res=await fetch("/label-upload/status",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData})});
    const data=await res.json();if(!res.ok||!data.ok)throw Error(data.error||"Проверка недоступна.");
-   zone.textContent=data.zone;count=data.count;limit=data.limit;cameraMode=data.mode==="camera";ready=true;allow(true);
+   zones=data.zones||[];recentZoneKeys=data.recentZoneKeys||[];selectedZoneKey=data.selectedZoneKey||null;fixedZoneName=data.zone;
+   count=data.count;limit=data.limit;cameraMode=data.mode==="camera";ready=true;renderZones();allow(true);
+   zonePicker.hidden=!!selectedZoneKey||!zones.length;
    if(data.mode==="camera"){
     byId("cameraPane").hidden=false;
     if(count<limit)await startCamera();
    }else{
     byId("galleryPane").hidden=false;
-    if(count<limit){
+    if(count<limit&&selectedZoneKey){
      show("Проверок: "+count+". Выберите снимки из альбома.");
      try{if(gallery.showPicker)gallery.showPicker();else gallery.click();}
      catch{try{gallery.click();}catch{}}
     }
    }
+   if(!selectedZoneKey)show("Выберите зону перед первым снимком.");
    if(data.latest?.status==="done")showResult(data.latest);
    if(count>=limit)show("Достигнут лимит "+limit+" фото. Вернитесь в чат.");
   }catch(error){show(String(error.message),true);}
@@ -204,7 +260,7 @@ export function labelUploadPage(){
  }
  function frameDifference(a,b){if(!a||!b)return Infinity;let delta=0;for(let i=0;i<a.length;i++)delta+=Math.abs(a[i]-b[i]);return delta/a.length;}
  async function autoScan(){
-  if(!ready||!stream||scanBusy||captured||count>=limit||document.visibilityState==="hidden")return;
+  if(!ready||!stream||scanBusy||zoneBusy||!selectedZoneKey||captured||count>=limit||document.visibilityState==="hidden")return;
   let current;try{current=sampleFrame();}catch{return;}if(!current){stableFrame=null;if(!needNewFrame)markScan(null,"Наведите этикетку ближе и держите ровно");return;}
   if(needNewFrame){if(Date.now()-lastScanAt<1500||frameDifference(current,lastFrame)<8)return;needNewFrame=false;stableFrame=null;rescan.hidden=true;markScan(null,"Новая маркировка — держите камеру ровно");}
   if(!stableFrame||frameDifference(current,stableFrame)>6){stableFrame=current;return;}
@@ -241,12 +297,13 @@ export function labelUploadPage(){
  }
  async function uploadFiles(list){
   if(!ready||!list.length)return false;
+  if(!selectedZoneKey){zonePicker.hidden=false;show("Сначала выберите зону.",true);return false;}
   allow(false);send.disabled=true;close.disabled=true;let done=0;
   try{
    for(const f of list){
     if(count>=limit)throw Error("Достигнут лимит "+limit+" фото.");
     show("Проверяю фото "+(done+1)+" из "+list.length+"…");
-    const data=new FormData(),photo=await prepare(f);data.append("initData",app.initData);data.append("photo",photo,photo.type==="image/png"?"photo.png":"photo.jpg");
+    const data=new FormData(),photo=await prepare(f);data.append("initData",app.initData);data.append("zoneKey",selectedZoneKey);data.append("photo",photo,photo.type==="image/png"?"photo.png":"photo.jpg");
     const r=await fetch("/label-upload",{method:"POST",body:data});const result=await r.json();if(!r.ok||!result.ok)throw Error(result.error||"Ошибка отправки.");
     done++;count=result.count;show("Проверок: "+count+". Можно снять ещё.");
    }
