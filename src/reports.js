@@ -512,6 +512,13 @@ export async function collectLabelReads(models,read,{hedgeMs=5000,deadlineMs=200
  if(!models.length)return uncertainRead([]);
  const reads=[],tasks=new Map();let next=0,timer,hedge;
  const start=()=>{const i=next++;tasks.set(i,Promise.resolve().then(()=>read(models[i])).catch(()=>null).then(value=>({i,value})));};
+ const accept=event=>{
+  tasks.delete(event.i);
+  if(!event.value?.length)return null;
+  for(const prior of reads){const agreed=reconcileLabelReads(prior.items,event.value);if(completeLabelAgreement(agreed,zoneKey))return agreed;}
+  reads.push({index:event.i,items:event.value});
+  return null;
+ };
  start();if(models.length>1)start();
  const stop=new Promise(resolve=>{timer=setTimeout(()=>resolve({stop:true}),deadlineMs);});
  const fallback=new Promise(resolve=>{hedge=setTimeout(()=>resolve({hedge:true}),hedgeMs);});
@@ -521,32 +528,40 @@ export async function collectLabelReads(models,read,{hedgeMs=5000,deadlineMs=200
    const event=await Promise.race([...tasks.values(),stop,...(hedgePending&&next<models.length?[fallback]:[])]);
    if(event.stop)break;
    if(event.hedge){hedgePending=false;if(next<models.length)start();continue;}
-   tasks.delete(event.i);
-   if(event.value?.length){
-    for(const prior of reads){const agreed=reconcileLabelReads(prior.items,event.value);if(completeLabelAgreement(agreed,zoneKey))return agreed;}
-    reads.push({index:event.i,items:event.value});
-   }
+   const agreed=accept(event);if(agreed)return agreed;
    if(next<models.length&&(!event.value?.length||reads.length>=2||!tasks.size))start();
   }
   if(refine&&reads.length>=1){
    let refineTimer;
    try{
-    const timeout=new Promise(resolve=>{refineTimer=setTimeout(()=>resolve(null),refineTimeoutMs);});
-    const answer=await Promise.race([Promise.resolve().then(()=>refine(reads)),timeout]);
-    const refined=Array.isArray(answer)?{index:null,items:answer}:answer;
-    if(refined?.items?.length){
-     for(const prior of reads){
-      // Re-reading by the only available provider must be blind. A repeat may
-      // not overrule another provider that supplied conflicting evidence.
-      const sameProvider=refined.index!==null&&refined.index!==undefined&&prior.index===refined.index;
-      if(sameProvider&&!(reads.length===1&&refined.blind===true))continue;
-      const agreed=reconcileLabelReads(prior.items,refined.items);
-      if(completeLabelAgreement(agreed,zoneKey))return agreed;
-      if(sameProvider){
-       const matched=matchedLabels(prior.items,refined.items).filter(item=>completeLabelAgreement([item],zoneKey));
-       if(matched.length){
-        const remaining=Math.max(prior.items.length,refined.items.length)-matched.length;
-        return [...matched,...uncertainRead([[{name:`Остальные маркировки (${remaining})`}]])];
+    const timeout=new Promise(resolve=>{refineTimer=setTimeout(()=>resolve({expired:true}),refineTimeoutMs);});
+    let refinement=Promise.resolve().then(()=>refine(reads)).catch(()=>null).then(answer=>({answer}));
+    let refined=null;
+    // Original requests are still useful while a blind re-read is running.
+    // Keep their replies within the same refinement budget instead of dropping
+    // a matching second answer just after the initial deadline.
+    while(refinement||tasks.size){
+     const event=await Promise.race([timeout,...tasks.values(),...(refinement?[refinement]:[])]);
+     if(event.expired)break;
+     if(Object.hasOwn(event,"answer")){
+      refinement=null;
+      refined=Array.isArray(event.answer)?{index:null,items:event.answer}:event.answer;
+     }else{
+      const agreed=accept(event);if(agreed)return agreed;
+     }
+     if(refined?.items?.length){
+      for(const prior of reads){
+       // A blind repeat cannot overrule another provider's conflicting read.
+       const sameProvider=refined.index!==null&&refined.index!==undefined&&prior.index===refined.index;
+       if(sameProvider&&!(reads.length===1&&refined.blind===true))continue;
+       const agreed=reconcileLabelReads(prior.items,refined.items);
+       if(completeLabelAgreement(agreed,zoneKey))return agreed;
+       if(sameProvider){
+        const matched=matchedLabels(prior.items,refined.items).filter(item=>completeLabelAgreement([item],zoneKey));
+        if(matched.length){
+         const remaining=Math.max(prior.items.length,refined.items.length)-matched.length;
+         return [...matched,...uncertainRead([[{name:`Остальные маркировки (${remaining})`}]])];
+        }
        }
       }
      }

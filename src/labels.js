@@ -380,9 +380,9 @@ export async function enqueueLabelPhoto(ctx,session,msg,fileId=null,source="tele
   const inserted=await ctx.db.run("INSERT OR IGNORE INTO label_photos(session_id,message_id,file_id,submitted_at,source,zone_key) SELECT id,?,?,?,?,? FROM label_sessions WHERE id=? AND status='active' AND (SELECT COUNT(*) FROM label_photos WHERE session_id=? AND status!='discarded')<30",msg.message_id,imageFileId,msg.date>0?iso(msg.date*1000):nowIso(),source,zoneKey,session.id,session.id);
   if(inserted.changes) {
     if(ctx.deferLabelJob) ctx.deferLabelJob(processLabelJobs(ctx,inserted.lastId,imageBytes,preRead));
-    return true;
+    return inserted.lastId;
   }
-  return !!(await ctx.db.one("SELECT id FROM label_photos WHERE session_id=? AND message_id=?",session.id,msg.message_id));
+  return (await ctx.db.one("SELECT id FROM label_photos WHERE session_id=? AND message_id=?",session.id,msg.message_id))?.id||null;
 }
 
 export async function undoLastLabelPhoto(ctx,session,expectedPhotoId=null) {
@@ -489,6 +489,8 @@ function labelAuditLines(r,tz,now,uncertain=false) {
     lines.push("Температурный режим на этикетке не подтверждён.");
   }else if(!uniqueCandidates.length){
     lines.push("Температурный режим на этикетке не распознан.");
+  }else if(!temperatureConfirmed){
+    lines.push("Не удалось уверенно прочитать температурный режим. Переснимите этикетку крупно.");
   }else if(!r.zoneTemp){
     lines.push("Норма температуры для этой зоны не задана.");
   }
@@ -604,7 +606,11 @@ export async function processLabelJobs(ctx,photoId=null,imageBytes=null,preRead=
       const result=evaluateLabel(item,tz,checkedAt,zone,observed,hours,ctx.cfg.labelRemindMinutes);
       return withDuplicateConcern(result,repeated[i]);
     });
-    const summaryItems=classified.map(r=>({name:r.name,expires:r.expires,issue:r.issue||"",verdict:labelDisplayLines(r,tz,checkedAt)[0]}));
+    const summaryItems=classified.map(r=>{
+      const [verdict,...lines]=labelDisplayLines(r,tz,checkedAt);
+      const plain=line=>line.replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,"&");
+      return {name:r.name,expires:r.expires,issue:r.issue||"",verdict,details:lines.map(plain),requiresRetake:r.readingState!=="ok"||!r.dateRowsAgreed||!r.expiryRowAgreed||!r.temperatureAgreed};
+    });
     const summary={status:summaryItems.some(r=>r.verdict==="НЕ ПРОХОДИТ")?"bad":summaryItems.some(r=>r.verdict==="ПРОВЕРИТЬ")?"review":"ok",zone:zone.name,items:summaryItems};
     const saved=await ctx.db.run("UPDATE label_photos SET status='done',result=?,result_summary=?,lease_until=NULL WHERE id=? AND status='processing' AND lease_until=?",JSON.stringify(normalized),JSON.stringify(summary),job.id,lease);
     const session=await ctx.db.one("SELECT status,prompt_id FROM label_sessions WHERE id=?",job.session_id);

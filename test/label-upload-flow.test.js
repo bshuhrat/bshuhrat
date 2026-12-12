@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 import {handleLabelPhoto, retakeLabelSession, duplicateLabelStarts, processLabelJobs} from "../src/labels.js";
 import {handleLabelUpload, handleLabelUploadStatus, handleLabelUploadUndo, handleLabelUploadZone, labelUploadPage} from "../src/label-upload.js";
 
@@ -9,7 +10,7 @@ const message=extra=>({message_id:301,date:0,chat:{id:-100},from:{id:12},message
 
 test("сотрудник отправляет обычное фото или файл в активную тему без ответа на бота",async()=>{
  const saved=[],replies=[];
- const ctx={db:{all:async()=>[session],run:async(_,...args)=>{saved.push(args);return {changes:1};}},
+ const ctx={db:{all:async()=>[session],run:async(_,...args)=>{saved.push(args);return {changes:1,lastId:saved.length};}},
   tg:{reply:async(_,text)=>replies.push(text)}};
  assert.equal(await handleLabelPhoto(ctx,message()),true);
  assert.equal(saved[0][1],"large");
@@ -64,11 +65,12 @@ test("мини-приложение показывает зону и число 
  const check=Object.entries(fields).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>key+"="+value).join("\n");
  const hash=[...await sign(secret,check)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
  const initData=new URLSearchParams({...fields,hash}).toString();
- let telegramCalls=0,aiStarted=0;
+ let telegramCalls=0,aiStarted=0;const photoQueries=[];
  const jobs=[];
  const ctx={cfg:{labelMiniApp:true,groupId:-100,aiModels:["first","second"]},db:{
-  one:async sql=>sql.includes("COUNT(*)")?{n:2}:sql.includes("SELECT id,status,result_summary")?{id:4,status:"done",result_summary:JSON.stringify({status:"ok",items:[{name:"Маффин",verdict:"ПРОХОДИТ"}]})}:{...session,
-   created_at:new Date().toISOString(),items:JSON.stringify([{text:"Маркировка на линии начинения"}]),item_index:0},
+  one:async(sql,...args)=>{if(sql.includes("SELECT id,status,result_summary")){photoQueries.push({sql,args});return args.length>1&&args[1]!==4?null:{id:4,status:"done",result_summary:JSON.stringify({status:"ok",items:[{name:"Маффин",verdict:"ПРОХОДИТ"}]})};}return sql.includes("COUNT(*)")?{n:2}:{...session,
+   created_at:new Date().toISOString(),items:JSON.stringify([{text:"Маркировка на линии начинения"}]),item_index:0};
+  },
   run:async()=>({changes:1,lastId:8}),all:async()=>[],
  },ai:{run:async()=>{aiStarted++;return JSON.stringify({items:[{name:"Маффин",state:"ok",dateRows:["01.12.26, 09:00","02.12.26, 09:00"]}]});}},
  deferLabelJob:job=>jobs.push(job),
@@ -77,6 +79,12 @@ test("мини-приложение показывает зону и число 
   method:"POST",body:JSON.stringify({initData})}),token);
  assert.equal(response.status,200);
  assert.deepEqual(await response.json(),{ok:true,zone:"Линия начинения",zones:[],recentZoneKeys:[],selectedZoneKey:"topping",count:2,limit:30,mode:"camera",latest:{id:4,status:"done",result:{status:"ok",items:[{name:"Маффин",verdict:"ПРОХОДИТ"}]}}});
+ const statusFor=photoId=>handleLabelUploadStatus(ctx,new Request("https://bot.example/label-upload/status",{method:"POST",body:JSON.stringify({initData,photoId})}),token);
+ assert.equal((await (await statusFor(4)).json()).latest.id,4);
+ assert.match(photoQueries.at(-1).sql,/session_id=\? AND id=\?/);
+ assert.deepEqual(photoQueries.at(-1).args,[7,4]);
+ assert.equal((await statusFor(99)).status,404,"чужой или удалённый снимок не заменяется последним результатом");
+ assert.equal((await statusFor(-1)).status,400);
  const galleryFields={...fields,start_param:"label_7_gallery"};
  const galleryCheck=Object.entries(galleryFields).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>key+"="+value).join("\n");
  const galleryHash=[...await sign(secret,galleryCheck)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
@@ -89,7 +97,7 @@ test("мини-приложение показывает зону и число 
  const form=new FormData();form.append("initData",initData);form.append("photo",new File([new Uint8Array([0xff,0xd8,0xff])],"label.jpg",{type:"image/jpeg"}));
  const uploaded=await handleLabelUpload(ctx,new Request("https://bot.example/label-upload",{method:"POST",body:form}),token);
  await Promise.all(jobs);
- assert.deepEqual(await uploaded.json(),{ok:true,count:3});
+ assert.deepEqual(await uploaded.json(),{ok:true,count:3,photoId:8});
  assert.equal(aiStarted,2);
  assert.equal(telegramCalls,0);
  assert.equal(ctx.cfg.labelMiniApp,true);
@@ -112,6 +120,25 @@ test("совпадение начальной даты у того же прод
  assert.deepEqual(duplicateLabelStarts([row,{...row}]),[false,true]);
  assert.deepEqual(duplicateLabelStarts([row],[ [ {...row,name:"Другой продукт"} ] ]),[false]);
  assert.deepEqual(duplicateLabelStarts([{...row,dateRowsAgreed:false}],[[row]]),[false]);
+});
+test("экран ждёт свой снимок и показывает причину вместо ошибки другого фото",async()=>{
+ const html=await labelUploadPage().text(),elements=new Map(),requests=[];
+ const element=id=>{if(!elements.has(id))elements.set(id,{textContent:"",hidden:false,disabled:false,classList:{add(){},remove(){},toggle(){}},addEventListener(){},setAttribute(){}});return elements.get(id);};
+ let polls=0;
+ const context=vm.createContext({window:{Telegram:{WebApp:{ready(){},expand(){},initData:""}},addEventListener(){}},document:{getElementById:element},setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){},FormData,Blob,File,URL,fetch:async(url,options)=>{
+  requests.push(JSON.parse(options.body));polls++;
+  return Response.json({ok:true,count:2,latest:polls===1?{id:7,status:"done",result:{status:"bad",items:[{name:"Другое фото"}]}}:{id:8,status:"done",result:{status:"ok",zone:"Линия начинения",items:[{name:"Томаты",details:["Годен до 13.12.2026 12:00."]}]}}});
+ }});
+ vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],context);
+ await vm.runInContext("waitResult(8)",context);
+ assert.equal(polls,2);
+ assert.ok(requests.every(body=>body.photoId===8));
+ assert.match(element("status").textContent,/Маркировка в норме.*Томаты/);
+ assert.doesNotMatch(element("status").textContent,/Другое фото/);
+ vm.runInContext('showResult({id:9,result:{status:"review",items:[{name:"Томаты",requiresRetake:false,details:["Совпадает начальная дата и время — проверьте повторную маркировку."]}]}})',context);
+ assert.match(element("status").textContent,/Совпадает начальная дата и время/);
+ assert.doesNotMatch(element("status").textContent,/Переснимите/);
+ assert.equal(element("rescan").hidden,true);
 });
 test("выбранная зона сохраняется для каждого снимка и восстанавливается в камере",async()=>{
  const token="test-token",fields={auth_date:String(Math.floor(Date.now()/1000)),start_param:"label_7_camera",user:JSON.stringify({id:12})};

@@ -47,8 +47,13 @@ export async function handleLabelUploadStatus(ctx,req,token){
  let body;try{body=await req.json();}catch{return json({error:"Откройте камеру через кнопку Telegram."},400);}
  const s=await activeUploadSession(ctx,String(body?.initData||""),token);
  if(!s)return json({error:"Проверка закрыта. Откройте новую кнопку в Telegram."},403);
+ const photoId=body?.photoId;
+ if(photoId!==undefined&&(!Number.isSafeInteger(photoId)||photoId<1))return json({error:"Неверный номер снимка."},400);
  const count=await ctx.db.one("SELECT COUNT(*) AS n FROM label_photos WHERE session_id=? AND status!='discarded'",s.id);
- const latest=await ctx.db.one("SELECT id,status,result_summary FROM label_photos WHERE session_id=? AND status!='discarded' ORDER BY id DESC LIMIT 1",s.id);
+ const latest=photoId===undefined?
+  await ctx.db.one("SELECT id,status,result_summary FROM label_photos WHERE session_id=? AND status!='discarded' ORDER BY id DESC LIMIT 1",s.id):
+  await ctx.db.one("SELECT id,status,result_summary FROM label_photos WHERE session_id=? AND id=? AND status!='discarded'",s.id,photoId);
+ if(photoId!==undefined&&!latest)return json({error:"Снимок удалён или не относится к этой проверке."},404);
  const item=JSON.parse(s.items)[s.item_index],editable=allowsZoneChange(s);
  const zones=editable?standaloneLabelZones().map(({zone})=>({key:zone.key,name:zone.name})):[];
  const recentZoneKeys=editable?await recentZones(ctx,s.user_id):[];
@@ -91,8 +96,9 @@ export async function handleLabelUpload(ctx,req,token){
   readUploadedLabelImage(ctx,zone,imageBytes,s.uploadMode==="camera").catch(error=>{console.warn("Label OCR:",String(error));return null;}):null;
  const random=crypto.getRandomValues(new Uint16Array(1))[0]&4095;
  const msg={message_id:-(Date.now()*4096+random),date:Math.floor(Date.now()/1000)};
- if(!(await enqueueLabelPhoto(ctx,s,msg,"",s.uploadMode==="camera"?"mini_camera":"mini_gallery",imageBytes,preRead,zone.key)))return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
- return json({ok:true,count:n.n+1});
+ const photoId=await enqueueLabelPhoto(ctx,s,msg,"",s.uploadMode==="camera"?"mini_camera":"mini_gallery",imageBytes,preRead,zone.key);
+ if(!photoId)return json({error:"Фото не принято. Проверка закрыта или лимит."},409);
+ return json({ok:true,count:n.n+1,photoId});
 }
 export async function handleLabelUploadUndo(ctx,req,token){
  if(!ctx.cfg.labelMiniApp)return json({error:"Загрузка не подключена."},403);
@@ -160,20 +166,22 @@ export function labelUploadPage(){
   const result=latest.result,kind=result.status;
   const label=kind==="ok"?"🟢 Маркировка в норме":kind==="bad"?"🔴 Маркировка не в норме":"🟠 Маркировка под вопросом";
   const names=(result.items||[]).map(x=>x.name).filter(Boolean).join(", ");
-  markScan(kind,label);show(label+(names?" — "+names:"")+(result.zone?" · "+result.zone:"")+(kind==="review"?". Поднесите этикетку ближе: камера проверит новый кадр сама. Фото и причина отправляются в группу. «Переснять» заменит прежний снимок.":kind==="bad"?". Фото и причина отправляются в группу.":""));
-  rescan.hidden=!cameraMode||kind!=="review";
+  const details=(result.items||[]).flatMap(item=>item.details||[]).slice(0,4);
+  const needsRetake=kind==="review"&&(result.items||[]).some(item=>item.requiresRetake!==false);
+  markScan(kind,label);show(label+(names?" — "+names:"")+(result.zone?" · "+result.zone:"")+(details.length?"\\n"+details.join("\\n"):"")+(needsRetake&&!details.some(line=>line.includes("Переснимите"))?"\\nПереснимите этикетку крупно.":""));
+  rescan.hidden=!cameraMode||!needsRetake;
   latestSeen=latest.id;return true;
  }
- async function checkResult(){
-  const r=await fetch("/label-upload/status",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData})});
+ async function checkResult(photoId){
+  const r=await fetch("/label-upload/status",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData:app.initData,photoId})});
   const data=await r.json();if(!r.ok||!data.ok)throw Error(data.error||"Проверка недоступна.");
   count=data.count;allow(!scanBusy);return data.latest;
  }
- async function waitResult(){
+ async function waitResult(photoId){
   let latest=null;
   for(let n=0;n<36;n++){
-   latest=await checkResult();
-   if(latest?.status==="done"&&showResult(latest))return;
+   latest=await checkResult(photoId);
+   if(latest?.id===photoId&&latest.status==="done"&&showResult(latest))return;
    await new Promise(resolve=>setTimeout(resolve,n<12?350:1800));
   }
   latestSeen=latest?.id||0;rescan.hidden=!cameraMode||!latestSeen;
@@ -266,7 +274,7 @@ export function labelUploadPage(){
   if(!stableFrame||frameDifference(current,stableFrame)>6){stableFrame=current;return;}
   scanBusy=true;lastFrame=current;lastScanAt=Date.now();stableFrame=null;needNewFrame=true;allow(false);
   try{markScan(null,"Считываю маркировку…");show("Снимок отправлен на проверку. Ожидаю результат…");
-   const blob=await captureBlob();if(await uploadFiles([blob]))await waitResult();
+   const blob=await captureBlob(),photoId=await uploadFiles([blob]);if(photoId)await waitResult(photoId);
   }catch(error){markScan("review","🟠 Не удалось проверить");show(String(error.message),true);}
   finally{scanBusy=false;allow(true);}
  }
@@ -298,21 +306,21 @@ export function labelUploadPage(){
  async function uploadFiles(list){
   if(!ready||!list.length)return false;
   if(!selectedZoneKey){zonePicker.hidden=false;show("Сначала выберите зону.",true);return false;}
-  uploadBusy=true;allow(false);send.disabled=true;close.disabled=true;let done=0;
+  uploadBusy=true;allow(false);send.disabled=true;close.disabled=true;let done=0,photoId=null;
   try{
    for(const f of list){
     if(count>=limit)throw Error("Достигнут лимит "+limit+" фото.");
     show("Проверяю фото "+(done+1)+" из "+list.length+"…");
     const data=new FormData(),photo=await prepare(f);data.append("initData",app.initData);data.append("zoneKey",selectedZoneKey);data.append("photo",photo,photo.type==="image/png"?"photo.png":"photo.jpg");
     const r=await fetch("/label-upload",{method:"POST",body:data});const result=await r.json();if(!r.ok||!result.ok)throw Error(result.error||"Ошибка отправки.");
-    done++;count=result.count;show("Проверок: "+count+". Можно снять ещё.");
+    done++;count=result.count;photoId=result.photoId;show("Проверок: "+count+". Можно снять ещё.");
    }
    show("Принято: "+done+" фото. Проверяю маркировку…");
   }catch(error){show("Отправлено: "+done+" из "+list.length+". "+String(error.message),true);}
   finally{uploadBusy=false;inputs.forEach(input=>input.value="");allow(ready&&!scanBusy);send.disabled=false;close.disabled=false;}
-  return done===list.length;
+  return done===list.length?photoId:null;
  }
- inputs.forEach(input=>input.addEventListener("change",async event=>{try{if(await uploadFiles(Array.from(event.target.files||[])))await waitResult();}catch(error){show(String(error.message),true);}}));
+ inputs.forEach(input=>input.addEventListener("change",async event=>{if(scanBusy||uploadBusy)return;scanBusy=true;try{const photoId=await uploadFiles(Array.from(event.target.files||[]));if(photoId)await waitResult(photoId);}catch(error){show(String(error.message),true);}finally{scanBusy=false;allow(true);}}));
  undo.onclick=async()=>{
   if(!ready||count<1)return;
   allow(false);close.disabled=true;
@@ -337,7 +345,7 @@ export function labelUploadPage(){
   finally{scanBusy=false;rescan.disabled=false;allow(true);close.disabled=false;}
  };
  shutter.onclick=takePicture;retry.onclick=()=>{resetCapture();show("Наведите рамку на маркировку и снимите ещё раз.");};
- send.onclick=async()=>{if(!captured||scanBusy)return;scanBusy=true;try{if(await uploadFiles([captured])){resetCapture();await waitResult();}}catch(error){show(String(error.message),true);}finally{scanBusy=false;allow(true);}};
+ send.onclick=async()=>{if(!captured||scanBusy)return;scanBusy=true;try{const photoId=await uploadFiles([captured]);if(photoId){resetCapture();await waitResult(photoId);}}catch(error){show(String(error.message),true);}finally{scanBusy=false;allow(true);}};
  close.onclick=()=>{stopCamera();app?.close();};window.addEventListener("pagehide",stopCamera);openSession();
  </script></body></html>`;
  return new Response(html,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","referrer-policy":"no-referrer","x-content-type-options":"nosniff"}});

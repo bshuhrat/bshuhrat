@@ -47,6 +47,23 @@ test("общий таймаут возвращает непроверенный 
  const r=await collectLabelReads([1,2,3],async()=>new Promise(()=>{}),{hedgeMs:1,deadlineMs:5});
  assert.equal(r[0].state,"unclear");
 });
+test("ответ второго чтения в пределах повторной проверки не теряется",async()=>{
+ const r=await collectLabelReads([1,2],async i=>{
+  if(i===2)await new Promise(resolve=>setTimeout(resolve,30));
+  return [a];
+ },{deadlineMs:15,refineTimeoutMs:80,refine:async()=>new Promise(()=>{})});
+ assert.equal(r[0].state,"ok");
+ assert.equal(r[0].dateRowsAgreed,true);
+ assert.equal(r[0].temperatureAgreed,true);
+});
+test("позднее чтение с другой датой сохраняет запрос пересъёмки",async()=>{
+ const r=await collectLabelReads([1,2],async i=>{
+  if(i===2)await new Promise(resolve=>setTimeout(resolve,30));
+  return [{...a,dateRows:i===2?[a.dateRows[0],"03.12.26, 18:00"]:a.dateRows}];
+ },{deadlineMs:15,refineTimeoutMs:80,refine:async()=>new Promise(()=>{})});
+ assert.equal(r[0].state,"unclear");
+ assert.equal(r[0].dateRowsAgreed,false);
+});
 test("после истечения срока нельзя отметить использовано до срока",async()=>{
  let changed=0,answer="";
  await onLabelAlarm({db:{one:async()=>({chat_id:1,thread_id:0,expires_at:"2020-01-01T00:00:00Z"}),run:async()=>{changed++;}},tg:{answer:async(id,t)=>{answer=t;}}},{id:"x",data:"lal:1:used",message:{chat:{id:1}},from:{id:2}});
