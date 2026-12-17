@@ -486,7 +486,11 @@ test("поломки: какие фразы ловятся, а какие нет
   for (const t of no) assert.equal(findRepairKeyword(t, kws), null, `не должно сработать: ${t}`);
 });
 
-test("поломки: просьба оформить заявку и уточнение статуса", async () => {
+test("поломки: просьба оформить заявку и уточнение статуса", async (t) => {
+  const hour = 3_600_000;
+  const start = Date.UTC(2026, 0, 1, 10);
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const advanceHours = (hours) => t.mock.timers.setTime(start + hours * hour);
   tgState.webhook = "https://bot.example.workers.dev/webhook";
   env.REPAIR_TOPIC = "https://t.me/c/1/91";
   const T = { thread: 91 };
@@ -497,7 +501,7 @@ test("поломки: просьба оформить заявку и уточн
   assert.equal(visible(cs).length, 0);
   cs = await during(() => msg(ALI, "Печь не греет уже час", T));
   const first = one(cs, "sendMessage");
-  assert.match(first.params.text, /Нужна заявка[\s\S]*не греет[\s\S]*оформите заявку[\s\S]*через 4 ч/i);
+  assert.match(first.params.text, /Нужна заявка[\s\S]*не греет[\s\S]*оформите заявку[\s\S]*через 72 ч/i);
   assert.ok(noNumbers(cs), "без номеров заявок");
   assert.equal(first.params.message_thread_id, 91);
   // в первом сообщении — только «Сделать заявку»
@@ -508,23 +512,27 @@ test("поломки: просьба оформить заявку и уточн
   const r1 = await DB.prepare("SELECT * FROM repairs WHERE id = 1").first();
   assert.equal(first.params.reply_parameters.message_id, r1.message_id);
   const hoursUntil = (iso) => (Date.parse(iso) - Date.now()) / 3_600_000;
-  assert.ok(Math.abs(hoursUntil(r1.next_check_at) - 4) < 0.1, "первое напоминание через 4 ч");
+  assert.ok(Math.abs(hoursUntil(r1.next_check_at) - 72) < 0.1, "первое напоминание через 72 ч");
   const firstMsg = { message_id: r1.bot_message_id, date: 0, chat: G, text: "x" };
   cs = await during(() => press(SAMI, firstKb[0][0].callback_data, firstMsg));
   assert.match(one(cs, "answerCallbackQuery").params.text, /Ссылка на систему заявок скоро появится/);
 
   // со ссылкой на систему кнопка открывает её сразу
-  env.REPAIR_SYSTEM_URL = "https://example.com/zayavka";
+  env.REPAIR_SYSTEM_URL = "https://dodofranchaizing.itsm365.com/sd/operator/";
   cs = await during(() => msg(VALI, "касса не работает", T));
-  assert.equal(one(cs, "sendMessage").params.reply_markup.inline_keyboard[0][0].url, "https://example.com/zayavka");
+  assert.equal(one(cs, "sendMessage").params.reply_markup.inline_keyboard[0][0].url, "https://dodofranchaizing.itsm365.com/sd/operator/");
   delete env.REPAIR_SYSTEM_URL;
 
   // обсуждение в ответ на поломку — новой заявки нет
   cs = await during(() => msg(VALI, "до сих пор не работает", { ...T, reply: { message_id: r1.message_id, date: 0, chat: G, text: "x" } }));
   assert.equal(visible(cs).length, 0);
 
-  // через 48 ч — вопрос о статусе с короткими кнопками (только днём)
-  sqlite.prepare("UPDATE repairs SET next_check_at = '2020-01-01T00:00:00Z' WHERE id = 1").run();
+  // Открытая до обновления заявка всё ещё могла иметь старый срок +4 часа.
+  sqlite.prepare("UPDATE repairs SET next_check_at = ? WHERE id = 1").run(new Date(start + 4 * hour).toISOString());
+  advanceHours(4);
+  cs = await during(runCron);
+  assert.ok(!texts(cs).some((text) => /Какой статус/.test(text)), "старый срок не запускает раннее напоминание");
+  advanceHours(72);
   env.PHOTO_REMIND_FROM = "23:59";
   env.PHOTO_REMIND_TO = "23:59";
   cs = await during(runCron);
@@ -535,27 +543,24 @@ test("поломки: просьба оформить заявку и уточн
   assert.ok(check);
   assert.ok(noNumbers(cs));
   assert.equal(check.params.reply_parameters.message_id, r1.message_id);
-  assert.deepEqual(check.params.reply_markup.inline_keyboard[0].map((b) => b.text), ["✅ Починили", "❌ Не поломка"]);
+  const buttons = check.params.reply_markup.inline_keyboard.flat();
+  assert.ok(buttons.some((b) => b.text === "✅ Починили"));
+  assert.ok(buttons.some((b) => b.text === "❌ Не поломка"));
+  assert.ok(buttons.some((b) => /ещ[её] не исправили/i.test(b.text)));
   let r = await DB.prepare("SELECT * FROM repairs WHERE id = 1").first();
   assert.equal(r.checks, 1);
-  assert.ok(Math.abs(hoursUntil(r.next_check_at) - 24) < 0.1, "второе — через 24 ч");
+  assert.equal(hoursUntil(r.next_check_at), 120, "если никто не ответит, повтор через 5 дней");
+  advanceHours(72 + 119);
   cs = await during(runCron);
-  assert.equal(texts(cs).filter((t) => /Какой статус/.test(t)).length, 0);
-
-  // без ответа — следующие напоминания по графику
-  sqlite.prepare("UPDATE repairs SET next_check_at = '2020-01-01T00:00:00Z' WHERE id = 1").run();
+  assert.ok(!texts(cs).some((text) => /Какой статус/.test(text)));
+  advanceHours(72 + 120);
   cs = await during(runCron);
-  assert.ok(texts(cs).some((t) => /Какой статус/.test(t)));
+  assert.ok(cs.some((c) => c.method === "sendMessage" && /Какой статус/.test(c.params.text) &&
+    c.params.reply_parameters?.message_id === r1.message_id));
   r = await DB.prepare("SELECT * FROM repairs WHERE id = 1").first();
-  assert.ok(Math.abs(hoursUntil(r.next_check_at) - 72) < 0.1, "третье — через 72 ч");
-  for (const expected of [168, 168]) {
-    sqlite.prepare("UPDATE repairs SET next_check_at = '2020-01-01T00:00:00Z' WHERE id = 1").run();
-    await runCron();
-    r = await DB.prepare("SELECT * FROM repairs WHERE id = 1").first();
-    assert.ok(Math.abs(hoursUntil(r.next_check_at) - expected) < 0.1, "дальше — каждые 7 дней");
-  }
+  assert.equal(hoursUntil(r.next_check_at), 120);
   const reminders = JSON.parse(r.check_message_ids);
-  assert.equal(reminders.length, 4);
+  assert.equal(reminders.length, 2);
   const checkMsg = { message_id: reminders.at(-1), date: 0, chat: G, text: "x" };
 
   // подтверждение: нажал Сами — подтвердить может только он
@@ -567,8 +572,8 @@ test("поломки: просьба оформить заявку и уточн
   cs = await during(() => press(ALI, "rp:1:fixed!:3", checkMsg));
   assert.match(one(cs, "answerCallbackQuery").params.text, /только тот, кто нажал/);
   cs = await during(() => press(SAMI, "rp:1:back:3", checkMsg));
-  assert.deepEqual(one(cs, "editMessageText").params.reply_markup.inline_keyboard[0].map((b) => b.callback_data),
-    ["rp:1:fixed", "rp:1:notbug"]);
+  assert.deepEqual(one(cs, "editMessageText").params.reply_markup.inline_keyboard.flat().map((b) => b.callback_data),
+    buttons.map((b) => b.callback_data));
 
   // «Починили» — все напоминания удаляются, итог в первом сообщении бота
   await press(VALI, "rp:1:fixed", checkMsg);
@@ -594,7 +599,7 @@ test("поломки: просьба оформить заявку и уточн
   // «Не поломка» при уточнении — все сообщения бота по ней удаляются
   await msg(ALI, "Течёт кран на кухне", T);
   let r2 = await DB.prepare("SELECT * FROM repairs ORDER BY id DESC LIMIT 1").first();
-  sqlite.prepare("UPDATE repairs SET next_check_at = '2020-01-01T00:00:00Z' WHERE id = ?").run(r2.id);
+  advanceHours(72 + 120 + 72);
   await runCron();
   r2 = await DB.prepare("SELECT * FROM repairs WHERE id = ?").bind(r2.id).first();
   const m2 = { message_id: r2.check_message_id, date: 0, chat: G, text: "x" };
@@ -628,6 +633,70 @@ test("поломки: просьба оформить заявку и уточн
   delete env.PHOTO_REMIND_TO;
 });
 
+test("заявка: «Ещё не исправили», пять дней с ответа и предел 14 дней", async (t) => {
+  const day = 86_400_000;
+  const start = Date.UTC(2026, 2, 1, 10);
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const dayOf = (n) => t.mock.timers.setTime(start + n * day);
+  const dueOn = (row, n) => assert.equal(Date.parse(row.next_check_at), start + n * day);
+  const T = { thread: 92 };
+  env.REPAIR_TOPIC = "https://t.me/c/1/92";
+  env.PHOTO_REMIND_FROM = "00:00";
+  env.PHOTO_REMIND_TO = "23:59";
+  t.after(() => {
+    delete env.REPAIR_TOPIC;
+    delete env.PHOTO_REMIND_FROM;
+    delete env.PHOTO_REMIND_TO;
+  });
+
+  const problem = await msg(ALI, "Принтер не печатает на кухне", T);
+  const getRepair = () => sqlite.prepare("SELECT * FROM repairs WHERE message_id = ?").get(problem.message_id);
+  const legacy = await msg(ALI, "Вытяжка не тянет", T);
+  // До обновления следующая проверка могла быть назначена за пределами 14 дней.
+  sqlite.prepare("UPDATE repairs SET checks = 2, next_check_at = ? WHERE message_id = ?")
+    .run(new Date(start + 18 * day).toISOString(), legacy.message_id);
+  const ask = (cs) => cs.find((c) => c.method === "sendMessage" && /Какой статус/.test(c.params.text) &&
+    c.params.reply_parameters?.message_id === problem.message_id);
+  const pendingButton = (check) => check.params.reply_markup.inline_keyboard.flat()
+    .find((b) => /ещ[её] не исправили/i.test(b.text)).callback_data;
+  const reminder = () => ({ message_id: getRepair().check_message_id, date: 0, chat: G, text: "Какой статус?" });
+
+  dayOf(3);
+  const first = ask(await during(runCron));
+  assert.ok(first);
+  const firstReminder = reminder();
+  dayOf(4);
+  await press(ALI, pendingButton(first), firstReminder);
+  assert.equal(getRepair().status, "open");
+  dueOn(getRepair(), 9);
+  dayOf(5);
+  await press(VALI, pendingButton(first), firstReminder);
+  dueOn(getRepair(), 9); // повторное нажатие старой кнопки не сдвигает срок
+  dayOf(8);
+  assert.equal(ask(await during(runCron)), undefined);
+  dayOf(9);
+  const second = ask(await during(runCron));
+  assert.ok(second);
+  const lastReminder = reminder();
+  dayOf(11);
+  await press(VALI, pendingButton(second), lastReminder);
+  dueOn(getRepair(), 14);
+
+  dayOf(14);
+  env.PHOTO_REMIND_FROM = "23:59"; // вне окна напоминаний
+  assert.equal(ask(await during(runCron)), undefined);
+  assert.equal(getRepair().status, "expired");
+  assert.equal(sqlite.prepare("SELECT status FROM repairs WHERE message_id = ?").get(legacy.message_id).status,
+    "expired", "для старой заявки окончание контроля тоже отсчитывается от даты регистрации");
+  const list = await during(() => msg(ALI, "/zayavki", T));
+  assert.doesNotMatch(texts(list).join("\n"), /Принтер не печатает на кухне|Вытяжка не тянет/);
+  dayOf(19);
+  env.PHOTO_REMIND_FROM = "00:00";
+  await press(VALI, pendingButton(second), lastReminder);
+  assert.equal(ask(await during(runCron)), undefined);
+  assert.equal(getRepair().status, "expired");
+});
+
 test("админ удалил сообщение бота — бот больше не напоминает (во всех темах)", async () => {
   tgState.webhook = "https://bot.example.workers.dev/webhook";
   env.REPAIR_TOPIC = "https://t.me/c/1/91";
@@ -636,11 +705,14 @@ test("админ удалил сообщение бота — бот больш�
   const past = "2020-01-01T00:00:00Z";
   const sends = (cs) => cs.filter((c) => /^send/.test(c.method));
 
+  const reportedThreeDaysAgo = new Date(Date.now() - 72 * 3_600_000 - 1000).toISOString();
+  const dueRepair = sqlite.prepare("UPDATE repairs SET created_at = ?, next_check_at = ? WHERE id = ?");
+
   // поломка: удалено первое сообщение бота
   await msg(ALI, "Холодильник не охлаждает", { thread: 91 });
   let r = await DB.prepare("SELECT * FROM repairs ORDER BY id DESC LIMIT 1").first();
   tgState.deleted.add(r.bot_message_id);
-  sqlite.prepare("UPDATE repairs SET next_check_at = ? WHERE id = ?").run(past, r.id);
+  dueRepair.run(reportedThreeDaysAgo, past, r.id);
   let cs = await during(runCron);
   assert.equal(sends(cs).filter((c) => /Холодильник/.test(c.params.text || "")).length, 0);
   assert.equal((await DB.prepare("SELECT status FROM repairs WHERE id = ?").bind(r.id).first()).status, "cancelled");
@@ -648,11 +720,11 @@ test("админ удалил сообщение бота — бот больш�
   // поломка: удалено напоминание
   await msg(ALI, "Касса не печатает чеки", { thread: 91 });
   r = await DB.prepare("SELECT * FROM repairs ORDER BY id DESC LIMIT 1").first();
-  sqlite.prepare("UPDATE repairs SET next_check_at = ? WHERE id = ?").run(past, r.id);
+  dueRepair.run(reportedThreeDaysAgo, past, r.id);
   await runCron();
   r = await DB.prepare("SELECT * FROM repairs WHERE id = ?").bind(r.id).first();
   tgState.deleted.add(r.check_message_id);
-  sqlite.prepare("UPDATE repairs SET next_check_at = ? WHERE id = ?").run(past, r.id);
+  dueRepair.run(reportedThreeDaysAgo, past, r.id);
   cs = await during(runCron);
   assert.equal(sends(cs).filter((c) => /Касса/.test(c.params.text || "")).length, 0);
   assert.equal((await DB.prepare("SELECT status FROM repairs WHERE id = ?").bind(r.id).first()).status, "cancelled");
@@ -662,7 +734,7 @@ test("админ удалил сообщение бота — бот больш�
   // поломка без удалений — напоминание приходит как обычно
   await msg(ALI, "Печь не греет снова", { thread: 91 });
   r = await DB.prepare("SELECT * FROM repairs ORDER BY id DESC LIMIT 1").first();
-  sqlite.prepare("UPDATE repairs SET next_check_at = ? WHERE id = ?").run(past, r.id);
+  dueRepair.run(reportedThreeDaysAgo, past, r.id);
   cs = await during(runCron);
   assert.ok(sends(cs).some((c) => /Печь не греет снова/.test(c.params.text || "")));
 

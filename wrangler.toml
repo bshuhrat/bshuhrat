@@ -17,6 +17,8 @@ PHOTO_TOPIC = "https://t.me/c/3716710626/87"
 CHECKLIST_TOPIC = "https://t.me/c/3716710626/87"
 # Тема поломок: бот просит оформить заявку и уточняет статус
 REPAIR_TOPIC = "https://t.me/c/3738174469/5022"
+REPAIR_SYSTEM_URL = "https://dodofranchaizing.itsm365.com/sd/operator/"
+REPAIR_SCHEDULE_HOURS = "72,120"
 # Тема обменов между пиццериями: долг, перемещение, отдали — бот напоминает по сроку
 EXCHANGE_TOPIC = "https://t.me/c/3738174469/13429"
 # Тема важных сообщений: «срочно», «важно» — бот просит подтвердить прочтение и напоминает

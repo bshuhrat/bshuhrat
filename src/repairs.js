@@ -1,7 +1,7 @@
 // Тема поломок: бот замечает сообщения о поломках, просит оформить заявку во внешней системе
-// и потом уточняет статус — через 48 ч, затем каждые 7 дней, пока не ответят «починили».
+// и уточняет статус в течение 14 дней после сообщения о поломке.
 import { isChatAdmin } from "./photofix.js";
-import { esc, fullName, localParts, mention, threadOf } from "./utils.js";
+import { esc, fmtDt, fullName, localParts, mention, threadOf } from "./utils.js";
 
 // Начала слов и фраз о поломках в пиццерии: «слома» ловит «сломалась», «сломался», «сломали»…
 export const DEFAULT_REPAIR_KEYWORDS = [
@@ -37,13 +37,18 @@ const CHECK_BATCH = 10; // проверок статуса за один зап�
 
 const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е");
 const excerpt = (s) => (s.length > EXCERPT ? s.slice(0, EXCERPT) + "…" : s);
-const isoIn = (ms) => new Date(Date.now() + ms).toISOString().slice(0, 19) + "Z";
+const isoAt = (ms) => new Date(ms).toISOString().slice(0, 19) + "Z";
+const isoIn = (ms) => isoAt(Date.now() + ms);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-// Пауза перед напоминанием номер n (0 — первое): 4 ч, 24 ч, 72 ч, дальше каждые 7 дней
+const MAX_AGE = 14 * DAY;
+const reminderDeadline = (r) => Date.parse(r.created_at) + MAX_AGE;
+const nextCheck = (r, hours) => isoAt(Math.min(Date.now() + hours * HOUR, reminderDeadline(r)));
+
+// Последний интервал повторяется, пока заявка на контроле.
 function delayHours(ctx, n) {
-  const schedule = ctx.cfg.repairScheduleHours.length ? ctx.cfg.repairScheduleHours : [4, 24, 72, 168];
+  const schedule = ctx.cfg.repairScheduleHours.length ? ctx.cfg.repairScheduleHours : [72, 120];
   return schedule[Math.min(n, schedule.length - 1)];
 }
 
@@ -103,7 +108,10 @@ function checkText(r) {
   return `⏰ <b>Какой статус?</b>\n${quote(r)}\nПрошло: ${age(r.created_at)}\n\nПочинили?`;
 }
 const checkKeyboard = (id) => ({
-  inline_keyboard: [[btn("✅ Починили", `rp:${id}:fixed`, "success"), btn("❌ Не поломка", `rp:${id}:notbug`)]],
+  inline_keyboard: [
+    [btn("✅ Починили", `rp:${id}:fixed`, "success"), btn("❌ Не поломка", `rp:${id}:notbug`)],
+    [btn("⏳ Ещё не исправили", `rp:${id}:pending`)],
+  ],
 });
 
 const ACTION_QUESTION = { fixed: "<b>починили</b>", notbug: "<b>это не поломка</b>" };
@@ -126,6 +134,16 @@ async function editWithButtons(ctx, chatId, messageId, text, markup) {
 }
 
 const checkIds = (r) => JSON.parse(r.check_message_ids || "[]");
+
+// Истечение срока снимает заявку с контроля бота. Статус ремонта во внешней системе неизвестен.
+async function expireRepair(ctx, r) {
+  if (!(await ctx.db.closeRepair(r.id, "expired", null, null, null))) return;
+  const text = `⌛ <b>Истекли 14 дней контроля</b>\n${quote(r)}\nИсправление не подтверждено.`;
+  if (r.bot_message_id) await ctx.tg.edit(r.chat_id, r.bot_message_id, text);
+  for (const id of checkIds(r)) {
+    if (!(await ctx.tg.del(r.chat_id, id))) await ctx.tg.edit(r.chat_id, id, text);
+  }
+}
 
 // ---------- сообщения в теме ----------
 
@@ -166,25 +184,50 @@ export async function handleRepairMessage(ctx, msg) {
   return true;
 }
 
-// Кнопки: rp:<id>:make | fixed | notbug — и подтверждение rp:<id>:<действие>!:<user> / back:<user>
+// Кнопки: rp:<id>:make | pending | fixed | notbug — и подтверждение rp:<id>:<действие>!:<user> / back:<user>
 export async function onRepairButton(ctx, call) {
   const [, rawId, action, ownerId] = call.data.split(":");
   const r = await ctx.db.getRepair(Number(rawId));
   const chatId = call.message.chat.id;
   const messageId = call.message.message_id;
   const name = fullName(call.from);
-  if (!r) {
+  if (!r || r.chat_id !== chatId) {
     await ctx.tg.answer(call.id, "Заявка не найдена.", true);
     return;
   }
-  if (action === "make") {
-    await ctx.tg.answer(call.id, "Ссылка на систему заявок скоро появится здесь. " +
-      "Пока оформите заявку как обычно.", true);
+  if (r.status === "open" && Date.now() >= reminderDeadline(r)) {
+    await expireRepair(ctx, r);
+    await ctx.tg.answer(call.id, "Истёк 14-дневный срок контроля.", true);
     return;
   }
   if (r.status !== "open") {
     await ctx.tg.answer(call.id, "По этой поломке уже есть ответ.", true);
     await ctx.tg.safe("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    return;
+  }
+  if (action === "make") {
+    // Кнопки на карточках, отправленных до настройки ссылки, ещё содержат callback.
+    if (ctx.cfg.repairSystemUrl) {
+      await ctx.tg.safe("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId,
+        reply_markup: plain(firstKeyboard(ctx, r.id)) });
+      await ctx.tg.answer(call.id, "Нажмите «Сделать заявку», чтобы открыть систему.");
+    } else {
+      await ctx.tg.answer(call.id, "Ссылка на систему заявок скоро появится здесь. Пока оформите заявку как обычно.", true);
+    }
+    return;
+  }
+  if (action === "pending") {
+    const next = nextCheck(r, delayHours(ctx, r.checks));
+    if (!(await ctx.db.postponeRepair(r.id, messageId, next))) {
+      await ctx.tg.answer(call.id, "Это напоминание уже обработано.");
+      return;
+    }
+    const notice = Date.parse(next) >= reminderDeadline(r)
+      ? "Срок контроля истечёт раньше следующего напоминания."
+      : `Следующее напоминание — ${fmtDt(next, ctx.cfg.timezone)} или позже в часы уведомлений.`;
+    await ctx.tg.edit(chatId, messageId, `⏳ <b>Ещё не исправили</b>\n${quote(r)}\n${notice}`,
+      { inline_keyboard: [checkKeyboard(r.id).inline_keyboard[0]] });
+    await ctx.tg.answer(call.id, "Отмечено. Заявка остаётся на контроле.");
     return;
   }
   // Подтверждение и «Назад» — только тот, кто начал, чтобы никто не перепутал
@@ -252,7 +295,7 @@ export async function handleRepairCommand(ctx, msg, cmd, args, admin) {
   const tg = ctx.tg;
 
   if (cmd === "zayavki" || cmd === "repairs") {
-    const open = await ctx.db.openRepairs(chatId);
+    const open = await ctx.db.openRepairs(chatId, isoIn(-MAX_AGE));
     if (!open.length) {
       await tg.reply(msg, "🎉 Незакрытых поломок нет.");
       return true;
@@ -294,10 +337,16 @@ export async function handleRepairCommand(ctx, msg, cmd, args, admin) {
 
 export async function checkRepairs(ctx) {
   const { photoRemindFrom, photoRemindTo, timezone } = ctx.cfg;
-  const now = localParts(new Date(), timezone).time;
-  if (now < photoRemindFrom || now > photoRemindTo) return; // ночью не беспокоим
+  const cutoff = isoIn(-MAX_AGE);
+  for (const r of await ctx.db.overdueRepairs(cutoff, CHECK_BATCH)) await expireRepair(ctx, r);
 
-  for (const r of await ctx.db.dueRepairs(isoIn(0), CHECK_BATCH)) {
+  const now = localParts(new Date(), timezone).time;
+  if (now < photoRemindFrom || now > photoRemindTo) return;
+
+  const firstCutoff = isoIn(-delayHours(ctx, 0) * HOUR);
+  for (const r of await ctx.db.dueRepairs(isoIn(0), CHECK_BATCH, cutoff, firstCutoff)) {
+    const lease = isoIn(3 * 60_000);
+    if (!(await ctx.db.claimRepairReminder(r.id, r.next_check_at, lease))) continue;
     // Админ удалил сообщение бота по этой поломке — больше о ней не пишем.
     // Заодно кнопки остаются только на последнем напоминании.
     let gone = Boolean(r.bot_message_id) &&
@@ -306,15 +355,22 @@ export async function checkRepairs(ctx) {
       if (await ctx.tg.messageGone(r.chat_id, id)) gone = true;
     }
     if (gone) {
-      await ctx.db.closeRepair(r.id, "cancelled", null, null, null);
+      if (!(await ctx.db.closeRepair(r.id, "cancelled", null, null, null))) continue;
       for (const id of [r.bot_message_id, ...checkIds(r)]) if (id) await ctx.tg.del(r.chat_id, id);
       continue;
     }
-    // Следующее напоминание — по графику, если на это не ответят
-    await ctx.db.setRepairNextCheck(r.id, isoIn(delayHours(ctx, r.checks + 1) * HOUR));
+    if (Date.now() >= reminderDeadline(r)) {
+      await expireRepair(ctx, r);
+      continue;
+    }
     const sent = await sendWithButtons(ctx, r.chat_id, checkText(r),
       { thread: r.thread_id, replyTo: r.message_id }, checkKeyboard(r.id));
-    if (sent) await ctx.db.setRepairCheckMessage(r.id, sent.message_id);
+    if (sent) {
+      const next = nextCheck(r, delayHours(ctx, r.checks + 1));
+      if (!(await ctx.db.finishRepairReminder(r.id, lease, sent.message_id, next))) {
+        await ctx.tg.del(r.chat_id, sent.message_id);
+      }
+    }
   }
 }
 

@@ -43,7 +43,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS repairs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
     message_id INTEGER NOT NULL, user_id INTEGER NOT NULL, user_name TEXT NOT NULL, text TEXT NOT NULL,
-    keyword TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', -- open | fixed | rejected
+    keyword TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', -- open | fixed | rejected | cancelled | expired
     created_at TEXT NOT NULL, next_check_at TEXT NOT NULL, checks INTEGER NOT NULL DEFAULT 0,
     bot_message_id INTEGER, check_message_id INTEGER, closed_by_id INTEGER, closed_by_name TEXT,
     closed_at TEXT, close_message_id INTEGER, photo_file_id TEXT, check_message_ids TEXT,
@@ -175,6 +175,23 @@ export class Database {
       }
     }
     await this.run("UPDATE photo_fixes SET created_at = ? WHERE created_at IS NULL", nowIso());
+    // Старое расписание не хранило время последней отправки. Для заявок, по которым
+    // уже напоминали, отсчитываем пять дней от перехода на новое расписание.
+    // Обновление и маркер выполняются одной транзакцией D1, в том числе при параллельном старте.
+    const repairMigration = "migration:repair-reminders-72h-5d";
+    await this.d1.batch([
+      this.d1.prepare(`UPDATE repairs SET next_check_at = MIN(
+        strftime('%Y-%m-%dT%H:%M:%SZ', created_at, '+14 days'),
+        CASE WHEN checks = 0 THEN strftime('%Y-%m-%dT%H:%M:%SZ', created_at, '+72 hours')
+             ELSE strftime('%Y-%m-%dT%H:%M:%SZ', ?, '+5 days') END),
+        check_message_ids = CASE WHEN check_message_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM json_each(COALESCE(check_message_ids, '[]')) WHERE value = repairs.check_message_id)
+          THEN json_insert(COALESCE(check_message_ids, '[]'), '$[#]', check_message_id)
+          ELSE check_message_ids END
+        WHERE status = 'open' AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?)`)
+        .bind(nowIso(), repairMigration),
+      this.d1.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, 'done')").bind(repairMigration),
+    ]);
     schemaReady = true;
   }
 
@@ -566,17 +583,35 @@ export class Database {
     return this.run("UPDATE repairs SET bot_message_id = ? WHERE id = ?", messageId, id);
   }
 
-  // Новое напоминание: запоминаем его, чтобы потом удалить все разом
-  setRepairCheckMessage(id, messageId) {
-    return this.run(
-      `UPDATE repairs SET check_message_id = ?, checks = checks + 1,
-       check_message_ids = json_insert(COALESCE(check_message_ids, '[]'), '$[#]', ?) WHERE id = ?`,
-      messageId, messageId, id,
+  // Пока cron отправляет напоминание, другой запуск не подхватит ту же заявку.
+  // Если отправка оборвалась, заявка снова доступна по истечении leaseIso.
+  async claimRepairReminder(id, expectedNext, leaseIso) {
+    const r = await this.run(
+      `UPDATE repairs SET next_check_at = ?, check_message_id = NULL
+       WHERE id = ? AND status = 'open' AND next_check_at = ?`,
+      leaseIso, id, expectedNext,
     );
+    return r.changes > 0;
   }
 
-  setRepairNextCheck(id, iso) {
-    return this.run("UPDATE repairs SET next_check_at = ? WHERE id = ?", iso, id);
+  async finishRepairReminder(id, leaseIso, messageId, nextIso) {
+    const r = await this.run(
+      `UPDATE repairs SET check_message_id = ?, checks = checks + 1, next_check_at = ?,
+       check_message_ids = json_insert(COALESCE(check_message_ids, '[]'), '$[#]', ?)
+       WHERE id = ? AND status = 'open' AND next_check_at = ?`,
+      messageId, nextIso, messageId, id, leaseIso,
+    );
+    return r.changes > 0;
+  }
+
+  // Отложить можно только с последнего напоминания, один раз.
+  async postponeRepair(id, checkMessageId, nextIso) {
+    const r = await this.run(
+      `UPDATE repairs SET next_check_at = ?, check_message_id = NULL
+       WHERE id = ? AND status = 'open' AND check_message_id = ?`,
+      nextIso, id, checkMessageId,
+    );
+    return r.changes > 0;
   }
 
   // Атомарно закрывает открытую заявку. false — уже закрыта
@@ -604,14 +639,25 @@ export class Database {
     );
   }
 
-  openRepairs(chatId) {
-    return this.all("SELECT * FROM repairs WHERE chat_id = ? AND status = 'open' ORDER BY id", chatId);
+  openRepairs(chatId, cutoffIso) {
+    return this.all(
+      "SELECT * FROM repairs WHERE chat_id = ? AND status = 'open' AND created_at > ? ORDER BY id",
+      chatId, cutoffIso,
+    );
   }
 
-  dueRepairs(nowIso_, limit) {
+  overdueRepairs(cutoffIso, limit) {
     return this.all(
-      "SELECT * FROM repairs WHERE status = 'open' AND next_check_at <= ? ORDER BY next_check_at LIMIT ?",
-      nowIso_, limit,
+      "SELECT * FROM repairs WHERE status = 'open' AND created_at <= ? ORDER BY created_at, id LIMIT ?",
+      cutoffIso, limit,
+    );
+  }
+
+  dueRepairs(nowIso_, limit, cutoffIso, firstCutoffIso) {
+    return this.all(
+      `SELECT * FROM repairs WHERE status = 'open' AND next_check_at <= ?
+       AND created_at > ? AND (checks > 0 OR created_at <= ?) ORDER BY next_check_at, id LIMIT ?`,
+      nowIso_, cutoffIso, firstCutoffIso, limit,
     );
   }
 

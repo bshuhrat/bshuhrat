@@ -53,7 +53,7 @@ function loadConfig(env) {
     importantTopic: parseTopicLink(env.IMPORTANT_TOPIC),
     repairSystemUrl: String(env.REPAIR_SYSTEM_URL || "").trim(),
     // Через сколько часов каждое следующее напоминание; последнее значение повторяется
-    repairScheduleHours: String(env.REPAIR_SCHEDULE_HOURS || "4,24,72,168")
+    repairScheduleHours: String(env.REPAIR_SCHEDULE_HOURS || "72,120")
       .split(",").map(Number).filter((h) => h > 0),
     photoRemindHours: Number(env.PHOTO_REMIND_HOURS || 7),
     photoRemindFrom: hhmm(env.PHOTO_REMIND_FROM || "09:00"),
