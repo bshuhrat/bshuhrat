@@ -47,6 +47,7 @@ const SCHEMA = [
     created_at TEXT NOT NULL, next_check_at TEXT NOT NULL, checks INTEGER NOT NULL DEFAULT 0,
     bot_message_id INTEGER, check_message_id INTEGER, closed_by_id INTEGER, closed_by_name TEXT,
     closed_at TEXT, close_message_id INTEGER, photo_file_id TEXT, check_message_ids TEXT,
+    check_sent_at TEXT, repair_lease_until TEXT,
     UNIQUE (chat_id, message_id))`,
   `CREATE TABLE IF NOT EXISTS repair_keywords (
     chat_id INTEGER NOT NULL, keyword TEXT NOT NULL, enabled INTEGER NOT NULL,
@@ -138,6 +139,8 @@ const MIGRATIONS = [
   "ALTER TABLE photo_fixes ADD COLUMN control_message_id INTEGER",
   "ALTER TABLE photo_fixes ADD COLUMN admin_messages TEXT",
   "ALTER TABLE repairs ADD COLUMN check_message_ids TEXT",
+  "ALTER TABLE repairs ADD COLUMN check_sent_at TEXT",
+  "ALTER TABLE repairs ADD COLUMN repair_lease_until TEXT",
   "ALTER TABLE report_jobs ADD COLUMN location TEXT",
   "ALTER TABLE checklist_templates ADD COLUMN title TEXT",
   "ALTER TABLE checklist_runs ADD COLUMN title TEXT",
@@ -583,33 +586,62 @@ export class Database {
     return this.run("UPDATE repairs SET bot_message_id = ? WHERE id = ?", messageId, id);
   }
 
-  // Пока cron отправляет напоминание, другой запуск не подхватит ту же заявку.
-  // Если отправка оборвалась, заявка снова доступна по истечении leaseIso.
+  // Отправка и уборка одной карточки не должны выполняться двумя запусками cron одновременно.
   async claimRepairReminder(id, expectedNext, leaseIso) {
     const r = await this.run(
-      `UPDATE repairs SET next_check_at = ?, check_message_id = NULL
-       WHERE id = ? AND status = 'open' AND next_check_at = ?`,
-      leaseIso, id, expectedNext,
+      `UPDATE repairs SET repair_lease_until = ? WHERE id = ? AND status = 'open' AND next_check_at = ?
+       AND (repair_lease_until IS NULL OR repair_lease_until <= ?)`,
+      leaseIso, id, expectedNext, nowIso(),
     );
     return r.changes > 0;
   }
 
-  async finishRepairReminder(id, leaseIso, messageId, nextIso) {
+  async finishRepairReminder(id, leaseIso, messageId, nextIso, reused = false) {
     const r = await this.run(
       `UPDATE repairs SET check_message_id = ?, checks = checks + 1, next_check_at = ?,
-       check_message_ids = json_insert(COALESCE(check_message_ids, '[]'), '$[#]', ?)
-       WHERE id = ? AND status = 'open' AND next_check_at = ?`,
-      messageId, nextIso, messageId, id, leaseIso,
+       check_message_ids = json_array(?), check_sent_at = CASE WHEN ? THEN check_sent_at ELSE ? END,
+       repair_lease_until = NULL WHERE id = ? AND status = 'open' AND repair_lease_until = ?`,
+      messageId, nextIso, messageId, Number(reused), nowIso(), id, leaseIso,
     );
     return r.changes > 0;
   }
 
-  // Отложить можно только с последнего напоминания, один раз.
-  async postponeRepair(id, checkMessageId, nextIso) {
+  async postponeRepair(id, checkMessageId, nextIso, cycle) {
     const r = await this.run(
       `UPDATE repairs SET next_check_at = ?, check_message_id = NULL
-       WHERE id = ? AND status = 'open' AND check_message_id = ?`,
-      nextIso, id, checkMessageId,
+       WHERE id = ? AND status = 'open' AND check_message_id = ? AND checks = ?
+       AND (repair_lease_until IS NULL OR repair_lease_until <= ?)`,
+      nextIso, id, checkMessageId, cycle, nowIso(),
+    );
+    return r.changes > 0;
+  }
+
+  cleanupDueRepairs(beforeIso, now, limit) {
+    return this.all(
+      `SELECT * FROM repairs WHERE status = 'open' AND bot_message_id IS NOT NULL AND check_sent_at <= ?
+       AND check_sent_at > strftime('%Y-%m-%dT%H:%M:%SZ', ?, '-48 hours')
+       AND next_check_at > strftime('%Y-%m-%dT%H:%M:%SZ', ?, '+3 minutes')
+       AND (repair_lease_until IS NULL OR repair_lease_until <= ?) ORDER BY check_sent_at LIMIT ?`,
+      beforeIso, now, now, now, limit,
+    );
+  }
+
+  async claimRepairCleanup(id, messageId, checks, expectedNext, leaseIso) {
+    const r = await this.run(
+      `UPDATE repairs SET repair_lease_until = ? WHERE id = ? AND status = 'open' AND checks = ?
+       AND next_check_at = ? AND json_extract(check_message_ids, '$[#-1]') = ?
+       AND (repair_lease_until IS NULL OR repair_lease_until <= ?)`,
+      leaseIso, id, checks, expectedNext, messageId, nowIso(),
+    );
+    return r.changes > 0;
+  }
+
+  async foldRepairReminder(id, messageId, leaseIso) {
+    const r = await this.run(
+      `UPDATE repairs SET check_message_id = CASE WHEN check_message_id = ? THEN bot_message_id ELSE NULL END,
+       check_message_ids = '[]', check_sent_at = NULL, repair_lease_until = NULL
+       WHERE id = ? AND status = 'open' AND repair_lease_until = ? AND json_extract(check_message_ids, '$[#-1]') = ?`,
+      messageId, id, leaseIso, messageId,
     );
     return r.changes > 0;
   }
@@ -656,8 +688,9 @@ export class Database {
   dueRepairs(nowIso_, limit, cutoffIso, firstCutoffIso) {
     return this.all(
       `SELECT * FROM repairs WHERE status = 'open' AND next_check_at <= ?
-       AND created_at > ? AND (checks > 0 OR created_at <= ?) ORDER BY next_check_at, id LIMIT ?`,
-      nowIso_, cutoffIso, firstCutoffIso, limit,
+       AND created_at > ? AND (checks > 0 OR created_at <= ?)
+       AND (repair_lease_until IS NULL OR repair_lease_until <= ?) ORDER BY next_check_at, id LIMIT ?`,
+      nowIso_, cutoffIso, firstCutoffIso, nowIso_, limit,
     );
   }
 

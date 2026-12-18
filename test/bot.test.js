@@ -29,6 +29,11 @@ const DB = {
 // --- имитация Telegram Bot API ---
 const calls = [];
 const tgState = { webhook: "", queue: [], deleted: new Set() }; // deleted — удалённые админом сообщения
+// В тестах напоминаний воспроизводим 48-часовое окно удаления Telegram.
+function telegramDeletionWindow(t) {
+  tgState.sentAt = new Map();
+  t.after(() => { delete tgState.sentAt; });
+}
 let nextId = 5000;
 let geminiHandler = null; // имитация Google Gemini: (body) => ответ или ошибка
 globalThis.fetch = async (url, init) => {
@@ -46,6 +51,12 @@ globalThis.fetch = async (url, init) => {
   if (method.startsWith("editMessage") && tgState.deleted.has(Number(params.message_id))) {
     return new Response(JSON.stringify({ ok: false, description: "Bad Request: message to edit not found" }));
   }
+  if (method === "deleteMessage" && tgState.sentAt?.has(params.message_id)) {
+    if (Date.now() - tgState.sentAt.get(params.message_id) >= 48 * 3_600_000) {
+      return new Response(JSON.stringify({ ok: false, description: "Bad Request: message can't be deleted" }));
+    }
+    tgState.deleted.add(params.message_id);
+  }
   let result = true;
   if (method === "setWebhook") tgState.webhook = params.url;
   else if (method === "getWebhookInfo") result = { url: tgState.webhook, pending_update_count: 0 };
@@ -59,7 +70,8 @@ globalThis.fetch = async (url, init) => {
   } else if (method === "getFile") result = { file_path: `photos/${params.file_id}.jpg` };
   else if (method === "getMe") result = { id: 1, is_bot: true, username: "test_bot" };
   else if (["sendMessage", "sendDocument", "sendPhoto"].includes(method)) {
-    result = { message_id: nextId++, chat: { id: params.chat_id }, date: 0 };
+    result = { message_id: nextId++, chat: { id: params.chat_id }, date: Math.floor(Date.now() / 1000) };
+    tgState.sentAt?.set(result.message_id, Date.now());
   } else if (method === "copyMessage") result = { message_id: nextId++ };
   else if (method === "sendMediaGroup") result = [{ message_id: nextId++ }, { message_id: nextId++ }];
   return new Response(JSON.stringify({ ok: true, result }));
@@ -487,6 +499,7 @@ test("поломки: какие фразы ловятся, а какие нет
 });
 
 test("поломки: просьба оформить заявку и уточнение статуса", async (t) => {
+  telegramDeletionWindow(t);
   const hour = 3_600_000;
   const start = Date.UTC(2026, 0, 1, 10);
   t.mock.timers.enable({ apis: ["Date"], now: start });
@@ -550,18 +563,22 @@ test("поломки: просьба оформить заявку и уточн
   let r = await DB.prepare("SELECT * FROM repairs WHERE id = 1").first();
   assert.equal(r.checks, 1);
   assert.equal(hoursUntil(r.next_check_at), 120, "если никто не ответит, повтор через 5 дней");
+  const firstReminderId = r.check_message_id;
   advanceHours(72 + 119);
   cs = await during(runCron);
   assert.ok(!texts(cs).some((text) => /Какой статус/.test(text)));
   advanceHours(72 + 120);
   cs = await during(runCron);
-  assert.ok(cs.some((c) => c.method === "sendMessage" && /Какой статус/.test(c.params.text) &&
-    c.params.reply_parameters?.message_id === r1.message_id));
+  // За пять дней бот пропустил окно удаления (например, cron был выключен).
+  const refreshed = cs.find((c) => c.method === "editMessageText" && c.params.message_id === firstReminderId &&
+    /Какой статус/.test(c.params.text));
+  assert.ok(refreshed, "старое напоминание обновляется на месте");
+  assert.match(refreshed.params.text, /8 (?:дн|сут)/i);
+  assert.ok(!cs.some((c) => c.method === "sendMessage" && c.params.reply_parameters?.message_id === r1.message_id));
   r = await DB.prepare("SELECT * FROM repairs WHERE id = 1").first();
   assert.equal(hoursUntil(r.next_check_at), 120);
-  const reminders = JSON.parse(r.check_message_ids);
-  assert.equal(reminders.length, 2);
-  const checkMsg = { message_id: reminders.at(-1), date: 0, chat: G, text: "x" };
+  assert.equal(r.check_message_id, firstReminderId);
+  const checkMsg = { message_id: firstReminderId, date: 0, chat: G, text: "x" };
 
   // подтверждение: нажал Сами — подтвердить может только он
   cs = await during(() => press(SAMI, "rp:1:fixed", checkMsg));
@@ -573,14 +590,16 @@ test("поломки: просьба оформить заявку и уточн
   assert.match(one(cs, "answerCallbackQuery").params.text, /только тот, кто нажал/);
   cs = await during(() => press(SAMI, "rp:1:back:3", checkMsg));
   assert.deepEqual(one(cs, "editMessageText").params.reply_markup.inline_keyboard.flat().map((b) => b.callback_data),
-    buttons.map((b) => b.callback_data));
+    refreshed.params.reply_markup.inline_keyboard.flat().map((b) => b.callback_data));
 
   // «Починили» — все напоминания удаляются, итог в первом сообщении бота
   await press(VALI, "rp:1:fixed", checkMsg);
   cs = await during(() => press(VALI, "rp:1:fixed!:2", checkMsg));
-  const deleted = cs.filter((c) => c.method === "deleteMessage").map((c) => c.params.message_id);
-  assert.deepEqual(deleted.sort((a, b) => a - b), reminders, "удалены все напоминания");
-  const done = one(cs, "editMessageText");
+  const oldCard = cs.find((c) => c.method === "editMessageText" && c.params.message_id === firstReminderId);
+  assert.ok(oldCard, "по истечении 48 часов бот обновляет устаревшие сообщения");
+  assert.equal(oldCard.params.reply_markup.inline_keyboard.length, 0);
+  assert.doesNotMatch(oldCard.params.text, /Какой статус/);
+  const done = cs.find((c) => c.method === "editMessageText" && c.params.message_id === r1.bot_message_id);
   assert.equal(done.params.message_id, r1.bot_message_id);
   assert.match(done.params.text, /Починили[\s\S]*Vali[\s\S]*фото после ремонта/);
   assert.equal(done.params.reply_markup.inline_keyboard.length, 0);
@@ -634,6 +653,7 @@ test("поломки: просьба оформить заявку и уточн
 });
 
 test("заявка: «Ещё не исправили», пять дней с ответа и предел 14 дней", async (t) => {
+  telegramDeletionWindow(t);
   const day = 86_400_000;
   const start = Date.UTC(2026, 2, 1, 10);
   t.mock.timers.enable({ apis: ["Date"], now: start });
@@ -655,8 +675,8 @@ test("заявка: «Ещё не исправили», пять дней с о�
   // До обновления следующая проверка могла быть назначена за пределами 14 дней.
   sqlite.prepare("UPDATE repairs SET checks = 2, next_check_at = ? WHERE message_id = ?")
     .run(new Date(start + 18 * day).toISOString(), legacy.message_id);
-  const ask = (cs) => cs.find((c) => c.method === "sendMessage" && /Какой статус/.test(c.params.text) &&
-    c.params.reply_parameters?.message_id === problem.message_id);
+  const ask = (cs) => cs.find((c) => ["sendMessage", "editMessageText"].includes(c.method) &&
+    /Какой статус/.test(c.params.text) && c.params.text.includes("Принтер не печатает на кухне"));
   const pendingButton = (check) => check.params.reply_markup.inline_keyboard.flat()
     .find((b) => /ещ[её] не исправили/i.test(b.text)).callback_data;
   const reminder = () => ({ message_id: getRepair().check_message_id, date: 0, chat: G, text: "Какой статус?" });
@@ -666,7 +686,10 @@ test("заявка: «Ещё не исправили», пять дней с о�
   assert.ok(first);
   const firstReminder = reminder();
   dayOf(4);
-  await press(ALI, pendingButton(first), firstReminder);
+  const response = await during(() => press(ALI, pendingButton(first), firstReminder));
+  assert.ok(response.some((c) => c.method === "editMessageText" && c.params.message_id === firstReminder.message_id &&
+    /ещ[её] не исправили/i.test(c.params.text)));
+  assert.ok(!one(response, "sendMessage"), "отдельная служебная запись не нужна");
   assert.equal(getRepair().status, "open");
   dueOn(getRepair(), 9);
   dayOf(5);
@@ -678,6 +701,11 @@ test("заявка: «Ещё не исправили», пять дней с о�
   const second = ask(await during(runCron));
   assert.ok(second);
   const lastReminder = reminder();
+  assert.equal(lastReminder.message_id, firstReminder.message_id);
+  assert.match(second.params.text, /9 (?:дн|сут)/i);
+  dayOf(10);
+  const outdated = await during(() => press(ALI, pendingButton(first), firstReminder));
+  assert.ok(!one(outdated, "editMessageText"), "кнопка прошлого цикла не меняет обновлённую карточку");
   dayOf(11);
   await press(VALI, pendingButton(second), lastReminder);
   dueOn(getRepair(), 14);
@@ -695,6 +723,41 @@ test("заявка: «Ещё не исправили», пять дней с о�
   await press(VALI, pendingButton(second), lastReminder);
   assert.equal(ask(await during(runCron)), undefined);
   assert.equal(getRepair().status, "expired");
+});
+
+test("заявка: бот убирает прочитанное напоминание и присылает следующее со сроком", async (t) => {
+  telegramDeletionWindow(t);
+  const start = Date.UTC(2026, 3, 5, 6);
+  const hour = 3_600_000;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const at = (hours) => t.mock.timers.setTime(start + hours * hour);
+  const thread = 93;
+  env.REPAIR_TOPIC = `https://t.me/c/1/${thread}`;
+  env.PHOTO_REMIND_FROM = "00:00";
+  env.PHOTO_REMIND_TO = "23:59";
+  t.after(() => {
+    delete env.REPAIR_TOPIC;
+    delete env.PHOTO_REMIND_FROM;
+    delete env.PHOTO_REMIND_TO;
+  });
+  const problem = await msg(ALI, "Протекает посудомойка", { thread });
+  const row = () => sqlite.prepare("SELECT * FROM repairs WHERE message_id = ?").get(problem.message_id);
+  const ask = (cs) => cs.find((c) => c.method === "sendMessage" &&
+    c.params.reply_parameters?.message_id === problem.message_id && /Какой статус/.test(c.params.text));
+  at(72);
+  assert.match(ask(await during(runCron)).params.text, /3 (?:дн|сут)/i);
+  const firstReminderId = row().check_message_id;
+  at(72 + 37);
+  const cleanup = await during(runCron);
+  assert.ok(tgState.deleted.has(firstReminderId), "бот убрал старое напоминание до 48-часового ограничения Telegram");
+  assert.ok(!ask(cleanup));
+  assert.ok(cleanup.some((c) => c.method.startsWith("editMessage") && c.params.message_id === row().bot_message_id &&
+    c.params.reply_markup?.inline_keyboard.flat().some((button) => /починили/i.test(button.text))),
+  "сотрудник может отметить исправление между напоминаниями");
+  at(72 + 120);
+  assert.match(ask(await during(runCron)).params.text, /8 (?:дн|сут)/i);
+  assert.notEqual(row().check_message_id, firstReminderId);
+  assert.equal(row().status, "open", "плановое удаление ботом не отменяет заявку");
 });
 
 test("админ удалил сообщение бота — бот больше не напоминает (во всех темах)", async () => {
@@ -1455,4 +1518,34 @@ test("готовый «Обход пиццерии»: 55 пунктов, зам�
   await runCron();
   assert.equal((await DB.prepare("SELECT start_time FROM checklist_templates WHERE id = ?").bind(template.id).first()).start_time, "09:15");
   delete env.CHECKLIST_TOPIC;
+});
+
+test("поставки: один ответ на название поставщика в тексте или подписи в выбранной теме", async (t) => {
+  const topic = { chat: { ...G, id: -1003738174469 }, thread: 6 };
+  env.SUPPLY_TOPIC = "https://t.me/c/3738174469/6";
+  t.after(() => { delete env.SUPPLY_TOPIC; });
+  const reminder = "Не забудьте оприходовать поставку в Додо ИС. Спасибо!";
+
+  for (const [supplier, withPhoto] of [
+    ["АГАТ", false], ["салаткрия", false], ["«Мултон»", true], ["Гудвин и ВЗ", false], ["ВЗ", true],
+  ]) {
+    let original;
+    const cs = await during(async () => {
+      original = withPhoto ? await photo(ALI, supplier, topic) : await msg(ALI, supplier, topic);
+    });
+    const sends = cs.filter((c) => c.method === "sendMessage");
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].params.text, reminder);
+    assert.equal(sends[0].params.message_thread_id, topic.thread);
+    assert.equal(sends[0].params.reply_parameters.message_id, original.message_id);
+  }
+
+  for (const [user, text, target] of [
+    [ALI, "Взяли шпагат", topic], [ALI, "Агат", { ...topic, thread: 7 }],
+    [ALI, "Агат", { chat: G, thread: 6 }], [{ ...ALI, is_bot: true }, "Агат", topic],
+    [ALI, "/find@other_bot Агат", topic],
+  ]) {
+    const cs = await during(() => msg(user, text, target));
+    assert.ok(!texts(cs).includes(reminder));
+  }
 });

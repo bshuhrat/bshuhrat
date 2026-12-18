@@ -14,6 +14,7 @@ import {
 } from "./utils.js";
 
 const SUBMIT_TAGS = ["#сдаю", "#сдал", "#сдала", "#done"];
+const SUPPLIER_NAMES = ["Агат", "Салаткрия", "Мултон", "Гудвин", "ВЗ"];
 
 const HELP_MEMBER = `🤖 <b>Команды бота</b>
 
@@ -313,6 +314,13 @@ async function autoAnswer(ctx, msg) {
     else if (tasks.length) {
       await ctx.tg.reply(msg, "В теме несколько заданий — ответьте (reply) на сообщение нужного задания.");
     } else await ctx.tg.reply(msg, "В этой теме нет открытых заданий.");
+    return;
+  }
+
+  const topic = ctx.cfg.supplyTopic;
+  if (topic && topic.chatId === msg.chat.id && topic.threadId === threadId && !text.startsWith("/") &&
+      SUPPLIER_NAMES.some((name) => containsKeyword(text, name))) {
+    await ctx.tg.reply(msg, "Не забудьте оприходовать поставку в Додо ИС. Спасибо!");
     return;
   }
 

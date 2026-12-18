@@ -50,6 +50,7 @@ function loadConfig(env) {
       .split(",").map(model => model.trim()).filter(Boolean))],
     repairTopic: parseTopicLink(env.REPAIR_TOPIC),
     exchangeTopic: parseTopicLink(env.EXCHANGE_TOPIC),
+    supplyTopic: parseTopicLink(env.SUPPLY_TOPIC),
     importantTopic: parseTopicLink(env.IMPORTANT_TOPIC),
     repairSystemUrl: String(env.REPAIR_SYSTEM_URL || "").trim(),
     // Через сколько часов каждое следующее напоминание; последнее значение повторяется
